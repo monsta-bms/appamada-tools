@@ -17,6 +17,7 @@ import {
 const MD5 = "b89279d026c9d40d0f5eedde2e25b920";
 const PAGE_URL = `https://bms-ir.org/new/song?songmd5=${MD5}&view=new`;
 const EXPECTED_ARTIST = "橘花音 かなえゆめ composed by nmk / Notes:キラ Illustration:かぜっと";
+const ACCOUNT_MENU_FIXTURE = "logged-in-song-account-menu.html";
 
 const fixtureCache = new Map();
 
@@ -63,6 +64,64 @@ test("current logged-out fixture keeps song parsing separate from login state", 
   expectError(parseLoggedInUser(document, PAGE_URL), PARSER_ERRORS.NOT_LOGGED_IN);
   assert.equal(parseSong(document, PAGE_URL).ok, true);
   expectError(parseBmsirPage(document, PAGE_URL), PARSER_ERRORS.NOT_LOGGED_IN);
+});
+
+test("account menu uses the player name and profile ID on both BMS-IR hosts", async () => {
+  const document = await documentFrom(ACCOUNT_MENU_FIXTURE);
+  const summary = document.querySelector(".account-menu > summary");
+  assert.equal(summary.textContent, "FixtureUser(329)");
+  for (const pageUrl of [PAGE_URL, PAGE_URL.replace("//bms-ir.org", "//www.bms-ir.org")]) {
+    const result = parseBmsirPage(document, pageUrl);
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.user, { name: "FixtureUser", playerId: "123456" });
+    assert.equal(result.song.md5, MD5);
+  }
+  assert.equal(summary.textContent, "FixtureUser(329)", "parsing must not change the BMS-IR DOM");
+});
+
+test("account menu removes only the unread badge, even when the name ends in digits in parentheses", async () => {
+  const document = await documentFrom(ACCOUNT_MENU_FIXTURE);
+  const summary = document.querySelector(".account-menu > summary");
+  summary.firstChild.data = " Cafe\u0301 (42) ";
+  for (const count of [1, 999, null]) {
+    const badge = summary.querySelector(".account-unread");
+    if (count === null) badge.remove();
+    else badge.textContent = `(${count})`;
+    assert.deepEqual(parseLoggedInUser(document, PAGE_URL), {
+      ok: true,
+      user: { name: "Café (42)", playerId: "123456" },
+    });
+  }
+});
+
+test("account menu with only a notification badge reports LOGIN_NAME_MISSING", async () => {
+  const document = await documentFrom(ACCOUNT_MENU_FIXTURE);
+  document.querySelector(".account-menu > summary").firstChild.remove();
+  expectError(parseLoggedInUser(document, PAGE_URL), PARSER_ERRORS.LOGIN_NAME_MISSING);
+});
+
+test("missing or ambiguous account menu headings never fall back to the My Page link", async () => {
+  for (const update of [
+    (menu) => menu.querySelector("summary").remove(),
+    (menu) => menu.prepend(menu.querySelector("summary").cloneNode(true)),
+    (menu) => menu.classList.remove("account-menu"),
+  ]) {
+    const document = await documentFrom(ACCOUNT_MENU_FIXTURE);
+    update(document.querySelector(".account-menu"));
+    expectError(parseLoggedInUser(document, PAGE_URL), PARSER_ERRORS.USER_DOM_INVALID);
+  }
+});
+
+test("account menu still requires the same-origin profile and logout links", async () => {
+  const document = await documentFrom(ACCOUNT_MENU_FIXTURE);
+  const profile = document.querySelector('.account-menu a[href^="/new/player"]');
+  const profileUrl = profile.href;
+  profile.href = `https://example.com${new URL(profileUrl).pathname}?id=123456`;
+  expectError(parseLoggedInUser(document, PAGE_URL), PARSER_ERRORS.USER_DOM_INVALID);
+  profile.href = profileUrl;
+  const logout = document.querySelector('.account-menu a[href="/logout"]');
+  document.querySelector("#user").append(logout);
+  expectError(parseLoggedInUser(document, PAGE_URL), PARSER_ERRORS.USER_DOM_INVALID);
 });
 
 test("notification counts do not affect login parsing", async () => {

@@ -69,14 +69,16 @@ export function parseLoggedInUser(document, pageUrl) {
     return failure(PARSER_ERRORS.USER_DOM_INVALID);
   }
 
-  const anchors = resolveAnchors(userAnchors(userElements[0]), page);
+  const user = userElements[0];
+  const anchors = resolveAnchors(userAnchors(user), page);
   const sameOriginAnchors = anchors.filter(({ url }) => url.origin === page.origin);
 
   if (sameOriginAnchors.some(({ url }) => url.pathname === "/login")) {
     return failure(PARSER_ERRORS.NOT_LOGGED_IN);
   }
 
-  if (!sameOriginAnchors.some(({ url }) => url.pathname === "/logout")) {
+  const logouts = sameOriginAnchors.filter(({ url }) => url.pathname === "/logout");
+  if (!logouts.length) {
     return failure(PARSER_ERRORS.USER_DOM_INVALID);
   }
 
@@ -89,7 +91,31 @@ export function parseLoggedInUser(document, pageUrl) {
     return failure(PARSER_ERRORS.USER_DOM_INVALID);
   }
 
-  const name = normalizeText(profiles[0].anchor.textContent);
+  const { anchor: profileLink, url: profileUrl } = profiles[0];
+  const accountMenus = user.querySelectorAll("details.account-menu");
+  const profileMenu = profileLink.closest("details");
+  let nameElement = profileLink;
+
+  if (accountMenus.length || (profileMenu && user.contains(profileMenu))) {
+    // The profile link inside the new account menu is labeled "My Page".
+    // Read its menu heading instead, and never fall back to the link label.
+    if (
+      accountMenus.length !== 1 || accountMenus[0] !== profileMenu ||
+      !logouts.some(({ anchor }) => anchor.closest("details") === profileMenu)
+    ) {
+      return failure(PARSER_ERRORS.USER_DOM_INVALID);
+    }
+
+    const summaries = directChildren(profileMenu, "summary");
+    if (summaries.length !== 1) {
+      return failure(PARSER_ERRORS.USER_DOM_INVALID);
+    }
+
+    nameElement = summaries[0].cloneNode(true);
+    for (const badge of nameElement.querySelectorAll(".account-unread")) badge.remove();
+  }
+
+  const name = normalizeText(nameElement.textContent);
   if (!name) {
     return failure(PARSER_ERRORS.LOGIN_NAME_MISSING);
   }
@@ -98,7 +124,7 @@ export function parseLoggedInUser(document, pageUrl) {
     ok: true,
     user: {
       name,
-      playerId: profiles[0].url.searchParams.get("id"),
+      playerId: profileUrl.searchParams.get("id"),
     },
   };
 }

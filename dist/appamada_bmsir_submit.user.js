@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         不放逸 BMSIR申請
 // @namespace    https://github.com/monsta-bms/appamada-tools
-// @version      0.4.9
+// @version      0.4.10
 // @description  BMSIRから不放逸への譜面申請を補助します
 // @match        https://bms-ir.org/new/song*
 // @match        https://www.bms-ir.org/new/song*
@@ -333,12 +333,14 @@
     if (!page || !userElements || userElements.length !== 1) {
       return failure(PARSER_ERRORS.USER_DOM_INVALID);
     }
-    const anchors = resolveAnchors(userAnchors(userElements[0]), page);
+    const user = userElements[0];
+    const anchors = resolveAnchors(userAnchors(user), page);
     const sameOriginAnchors = anchors.filter(({ url }) => url.origin === page.origin);
     if (sameOriginAnchors.some(({ url }) => url.pathname === "/login")) {
       return failure(PARSER_ERRORS.NOT_LOGGED_IN);
     }
-    if (!sameOriginAnchors.some(({ url }) => url.pathname === "/logout")) {
+    const logouts = sameOriginAnchors.filter(({ url }) => url.pathname === "/logout");
+    if (!logouts.length) {
       return failure(PARSER_ERRORS.USER_DOM_INVALID);
     }
     const profiles = sameOriginAnchors.filter(({ url }) => {
@@ -348,7 +350,22 @@
     if (profiles.length !== 1) {
       return failure(PARSER_ERRORS.USER_DOM_INVALID);
     }
-    const name = normalizeText(profiles[0].anchor.textContent);
+    const { anchor: profileLink, url: profileUrl } = profiles[0];
+    const accountMenus = user.querySelectorAll("details.account-menu");
+    const profileMenu = profileLink.closest("details");
+    let nameElement = profileLink;
+    if (accountMenus.length || profileMenu && user.contains(profileMenu)) {
+      if (accountMenus.length !== 1 || accountMenus[0] !== profileMenu || !logouts.some(({ anchor }) => anchor.closest("details") === profileMenu)) {
+        return failure(PARSER_ERRORS.USER_DOM_INVALID);
+      }
+      const summaries = directChildren(profileMenu, "summary");
+      if (summaries.length !== 1) {
+        return failure(PARSER_ERRORS.USER_DOM_INVALID);
+      }
+      nameElement = summaries[0].cloneNode(true);
+      for (const badge of nameElement.querySelectorAll(".account-unread")) badge.remove();
+    }
+    const name = normalizeText(nameElement.textContent);
     if (!name) {
       return failure(PARSER_ERRORS.LOGIN_NAME_MISSING);
     }
@@ -356,7 +373,7 @@
       ok: true,
       user: {
         name,
-        playerId: profiles[0].url.searchParams.get("id")
+        playerId: profileUrl.searchParams.get("id")
       }
     };
   }
@@ -1900,7 +1917,7 @@
   }
 
   // src/submission-main.js
-  var CLIENT_VERSION = "0.4.9";
+  var CLIENT_VERSION = "0.4.10";
   var DEBUG = false;
   var logger = createLogger({ debug: DEBUG });
   var parseResult = parseBmsirPage(document, location.href);

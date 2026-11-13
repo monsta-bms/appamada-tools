@@ -29,7 +29,7 @@ function configuredApiUrl(source) {
 function assertReleaseMetadata(source, apiUrl) {
   assert.equal(source.startsWith("// ==UserScript=="), true);
   assert.match(source, /^\/\/ @name\s+不放逸 BMSIR申請$/m);
-  assert.equal(source.match(/^\/\/ @version\s+(.+)$/m)?.[1], "0.4.9");
+  assert.equal(source.match(/^\/\/ @version\s+(.+)$/m)?.[1], "0.4.10");
   assert.doesNotMatch(source, /採用されると管理者の○反映時にkkj/);
   assert.match(source, /^\/\/ @run-at\s+document-idle$/m);
   assert.match(source, /^\/\/ @noframes$/m);
@@ -117,9 +117,9 @@ test("release parity guard rejects broadened permissions and code drift", async 
     `${publicSource}\n// unexpected source difference\n`));
 });
 
-test("local candidate initializes old and current logged-in DOM with one lookup prefetch", async () => {
+test("local candidate initializes old and new logged-in DOM with one lookup prefetch", async () => {
   const source = await readFile(builtDistUrl, "utf8");
-  for (const fixtureName of ["logged-in-song.html", "logged-in-song-current.html"]) {
+  for (const fixtureName of ["logged-in-song.html", "logged-in-song-current.html", "logged-in-song-account-menu.html"]) {
     const html = await readFile(new URL(fixtureName, fixtureUrl), "utf8");
     const virtualConsole = new VirtualConsole();
     const consoleErrors = [];
@@ -187,7 +187,7 @@ test("local candidate saves offline in GM storage and resends after page reopen 
   const opened = [];
   t.after(() => { for (const dom of opened) dom.window.close(); });
   const [source, html] = await Promise.all([
-    readFile(builtDistUrl, "utf8"), readFile(new URL("logged-in-song-current.html", fixtureUrl), "utf8"),
+    readFile(builtDistUrl, "utf8"), readFile(new URL("logged-in-song-account-menu.html", fixtureUrl), "utf8"),
   ]);
   async function until(check) {
     for (let n = 0; n < 100; n++) {
@@ -244,7 +244,9 @@ test("local candidate saves offline in GM storage and resends after page reopen 
     await until(() => first.window.document.querySelector(".appamada-submit").textContent.includes("保存済み"));
     assert.equal(posted.length, 0);
     const saved = [...values.entries()].find(([key]) => key.includes("entry."))[1];
-    assert.equal(saved.payload.client_version, "0.4.9");
+    assert.equal(saved.payload.client_version, "0.4.10");
+    assert.equal(saved.payload.bmsir_user_name, "FixtureUser");
+    assert.equal(saved.payload.bmsir_player_id, "123456");
     first.window.dispatchEvent(new first.window.Event("pagehide"));
     first.window.close();
     time += 30_001;

@@ -21,6 +21,10 @@ const currentFixture = await readFile(
   new URL("./fixtures/logged-in-song-current.html", import.meta.url),
   "utf8",
 );
+const accountMenuFixture = await readFile(
+  new URL("./fixtures/logged-in-song-account-menu.html", import.meta.url),
+  "utf8",
+);
 
 function setup({ lookup, submit, html = legacyFixture, withOutbox = false, storage = memoryStorage() } = {}) {
   const dom = new JSDOM(html, { url: PAGE_URL, pretendToBeVisual: true });
@@ -365,10 +369,39 @@ test("delete requires a registered chart and submits the fixed delete marker", a
   missing.dom.window.close();
 });
 
+test("all three online application types display and submit the account menu name without the badge", async (t) => {
+  for (const type of ["change", "new", "delete"]) {
+    const payloads = [];
+    const state = setup({
+      html: accountMenuFixture,
+      lookup: async () => type === "new" ? { ok: true, exists: false } : {
+        ok: true, exists: true, chart: { title: "Server Title", artist: "Server Artist", current_level: "10" },
+      },
+      submit: async (payload) => {
+        payloads.push(payload);
+        return { ok: true, request_id: UUID, deduplicated: false };
+      },
+    });
+    t.after(() => state.dom.window.close());
+    await openWorkflow(state, type);
+    const modal = state.document.querySelector(".appamada-modal");
+    assert.match(modal.textContent, /投稿者\s*FixtureUser/);
+    assert.doesNotMatch(modal.textContent, /マイページ|FixtureUser\(329\)/);
+    if (type !== "delete") modal.querySelector('[data-level="13-"]').click();
+    else modal.querySelector("textarea").value = "fixture comment";
+    modal.querySelector(".appamada-submit").click();
+    await flush();
+    assert.equal(payloads.length, 1, type);
+    assert.equal(payloads[0].application_type, type);
+    assert.equal(payloads[0].bmsir_user_name, "FixtureUser");
+    assert.equal(payloads[0].bmsir_player_id, "123456");
+  }
+});
+
 test("offline uses the same three forms, metadata, grids and exact notice; no POST on save", async () => {
   for (const type of ["change", "new", "delete"]) {
     let posts = 0;
-    const state = setup({ withOutbox: true, html: currentFixture,
+    const state = setup({ withOutbox: true, html: accountMenuFixture,
       lookup: async () => { throw new ApiClientError("API_TIMEOUT", "fixture"); },
       submit: async () => { posts++; },
     });
@@ -402,6 +435,8 @@ test("offline uses the same three forms, metadata, grids and exact notice; no PO
     assert.equal(entry.payload.application_type, type);
     assert.equal(entry.payload.proposed_level, type === "delete" ? "削除" : "13-");
     assert.equal(entry.payload.comment, "fixture comment");
+    assert.equal(entry.payload.bmsir_user_name, "FixtureUser");
+    assert.equal(entry.payload.bmsir_player_id, "123456");
     assert.equal("current_level" in entry.payload, false);
     if (type !== "new") assert.equal("title" in entry.payload, false);
     else assert.match(entry.payload.artist, /Notes:キラ Illustration:かぜっと/);
