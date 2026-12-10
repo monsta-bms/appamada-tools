@@ -30,6 +30,10 @@ test("Phase 2 test bundle has isolated metadata and starts with one lookup prefe
     requests += 1;
   };
   dom.window.GM_addStyle = () => {};
+  dom.window.GM_getValue = (key) => key === "appamada.context-menu-settings.v1" ? { enabled: true } : undefined;
+  dom.window.GM_setValue = () => {};
+  dom.window.GM_deleteValue = () => {};
+  dom.window.GM_listValues = () => [];
   assert.doesNotThrow(() => dom.window.eval(source));
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(requests, 1);

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         不放逸 BMSIR申請
 // @namespace    https://github.com/monsta-bms/appamada-tools
-// @version      0.4.13
+// @version      0.4.14
 // @description  BMSIRから不放逸への譜面申請を補助します
 // @match        https://bms-ir.org/new/song*
 // @match        https://www.bms-ir.org/new/song*
@@ -2076,8 +2076,9 @@
   }
 
   // src/link-settings.js
-  var SETTINGS_KEY = "appamada.player-link-settings.v1";
-  var SONG_SETTINGS_KEY = "appamada.song-page-settings.v1";
+  var SETTINGS_KEY = "appamada.context-menu-settings.v1";
+  var LEGACY_LINK_KEY = "appamada.player-link-settings.v1";
+  var LEGACY_SONG_KEY = "appamada.song-page-settings.v1";
   var STYLE2 = `
 .appamada-link-settings,.appamada-link-settings-launcher{position:fixed;right:12px;top:min(180px,32vh);z-index:11990;box-sizing:border-box;color:#222;background:#fff;border:1px solid #777;font:13px/1.4 system-ui,"Segoe UI",sans-serif;color-scheme:light}
 .appamada-link-settings{width:min(240px,calc(100vw - 16px));box-shadow:0 3px 14px #0005}
@@ -2101,21 +2102,28 @@
   function readPosition(value) {
     return Number.isFinite(value?.x) && Number.isFinite(value?.y) ? { x: value.x, y: value.y } : null;
   }
-  async function installLinkSettings({ document: document2, window: window2, storage, addStyle, onDisable, songPage: songPage2 = false }) {
-    const key = songPage2 ? SONG_SETTINGS_KEY : SETTINGS_KEY;
-    const scope = songPage2 ? "譜面個別ページの申請" : "曲リンクの申請";
-    let stored;
+  function readState(stored) {
+    return { enabled: stored?.enabled === true, hidden: stored?.hidden === true, position: readPosition(stored?.position) };
+  }
+  async function readSettings(storage) {
+    const stored = await storage?.get(SETTINGS_KEY);
+    if (!storage || stored !== void 0) return readState(stored);
+    const [links, song] = await Promise.all([storage.get(LEGACY_LINK_KEY), storage.get(LEGACY_SONG_KEY)]);
+    return {
+      enabled: links?.enabled !== false && song?.enabled !== false && (links?.enabled === true || song?.enabled === true),
+      hidden: (links?.hidden ?? song?.hidden) === true,
+      position: readPosition(links?.position) ?? readPosition(song?.position)
+    };
+  }
+  async function installLinkSettings({ document: document2, window: window2, storage, addStyle, onDisable }) {
+    let state;
     let savingFailed = false;
     try {
-      stored = await storage?.get(key);
+      state = await readSettings(storage);
     } catch {
+      state = readState();
       savingFailed = true;
     }
-    const state = {
-      enabled: typeof stored?.enabled === "boolean" ? stored.enabled : songPage2,
-      hidden: stored?.hidden === true,
-      position: readPosition(stored?.position)
-    };
     const panel = make(document2, "section");
     panel.setAttribute("aria-label", "不放逸 右クリック設定");
     const bar = make(document2, "div", "bar");
@@ -2128,8 +2136,8 @@
     const checkbox = document2.createElement("input");
     checkbox.type = "checkbox";
     checkbox.checked = state.enabled;
-    label.append(checkbox, songPage2 ? "曲名・artistの右クリックで申請" : "曲リンクの右クリックで申請");
-    const help = make(document2, "p", "help", "Shift＋右クリックで通常のメニュー。");
+    label.append(checkbox, "右クリックで不放逸に申請");
+    const help = make(document2, "p", "help", "譜面ページ・曲リンク一覧で共通。Shift＋右クリックで通常のメニュー。");
     const notice = make(document2, "p", "help");
     notice.setAttribute("role", "status");
     function warn() {
@@ -2149,10 +2157,18 @@
     }
     document2.body.append(panel, launcher);
     let pending = Promise.resolve();
-    function save() {
+    let revision = 0;
+    let dirty = {};
+    function save(changes) {
+      revision++;
       if (!storage) return;
-      const snapshot = { ...state };
-      pending = pending.then(() => storage.set(key, snapshot)).catch(warn);
+      const snapshot = { ...dirty, ...changes };
+      dirty = snapshot;
+      pending = pending.then(async () => {
+        const latest = await readSettings(storage);
+        await storage.set(SETTINGS_KEY, { ...latest, ...snapshot });
+        if (dirty === snapshot) dirty = {};
+      }).catch(warn);
     }
     function place(node, position) {
       if (!position) return null;
@@ -2165,7 +2181,8 @@
     function render() {
       panel.hidden = state.hidden;
       launcher.hidden = !state.hidden;
-      launcher.setAttribute("aria-label", `不放逸の設定を表示（${scope}：${state.enabled ? "オン" : "オフ"}）`);
+      checkbox.checked = state.enabled;
+      launcher.setAttribute("aria-label", `不放逸の設定を表示（右クリック申請：${state.enabled ? "オン" : "オフ"}）`);
       place(state.hidden ? launcher : panel, state.position);
     }
     let drag;
@@ -2174,7 +2191,7 @@
       const current = drag;
       drag = null;
       if (bar.hasPointerCapture?.(current.id)) bar.releasePointerCapture(current.id);
-      if (current.moved) save();
+      if (current.moved) save({ position: state.position });
     }
     bar.addEventListener("pointerdown", (event) => {
       if (event.button !== 0 || drag || event.target.closest?.("button")) return;
@@ -2195,12 +2212,30 @@
     bar.addEventListener("lostpointercapture", finishPointer);
     window2.addEventListener("blur", finishDrag);
     window2.addEventListener("resize", render);
+    async function refreshSettings() {
+      if (!storage) return;
+      const current = revision;
+      try {
+        await pending;
+        const latest = await readSettings(storage);
+        if (current !== revision || drag || Object.keys(dirty).length) return;
+        if (state.enabled && !latest.enabled) onDisable();
+        state = latest;
+        render();
+      } catch {
+        warn();
+      }
+    }
+    window2.addEventListener("focus", refreshSettings);
+    window2.addEventListener("pageshow", (event) => {
+      if (event.persisted) void refreshSettings();
+    });
     function setHidden(hidden) {
       finishDrag();
       state.hidden = hidden;
       render();
       (hidden ? launcher : checkbox).focus();
-      save();
+      save({ hidden });
     }
     hide.addEventListener("click", () => setHidden(true));
     launcher.addEventListener("click", () => setHidden(false));
@@ -2213,14 +2248,14 @@
       state.enabled = checkbox.checked;
       if (!state.enabled) onDisable();
       render();
-      save();
+      save({ enabled: state.enabled });
     });
     render();
     return Object.freeze({ isEnabled: () => state.enabled });
   }
 
   // src/submission-main.js
-  var CLIENT_VERSION = "0.4.13";
+  var CLIENT_VERSION = "0.4.14";
   var DEBUG = false;
   var logger = createLogger({ debug: DEBUG });
   var playerLinkPage = isPlayerLinkPage(location.href);
@@ -2258,7 +2293,6 @@
         }) : void 0;
         const addStyle = typeof GM_addStyle === "function" ? GM_addStyle : void 0;
         let localSettings;
-        let settingsUnavailable = false;
         const ui = installSubmissionUi({
           document,
           window,
@@ -2269,19 +2303,17 @@
           addStyle,
           logger,
           loadSong: playerLinkPage ? createLinkedSongLoader(window) : void 0,
-          canOpenSongMenu: () => localSettings?.isEnabled() ?? settingsUnavailable
+          canOpenSongMenu: () => localSettings?.isEnabled() === true
         });
         const settingsReady = installLinkSettings({
           document,
           window,
           storage,
           addStyle,
-          onDisable: ui.closeMenu,
-          songPage: !playerLinkPage
+          onDisable: ui.closeMenu
         }).then((settings) => {
           localSettings = settings;
         }).catch(() => {
-          settingsUnavailable = true;
           logger.warn("LINK_SETTINGS_INIT_FAILED");
         });
         if (playerLinkPage) {
@@ -2299,7 +2331,7 @@
           onError: (error) => logger.debug("OUTBOX_SYNC_FAILED", error?.code ?? "INTERNAL_ERROR")
         });
         void settingsReady.then(async () => {
-          if (!(localSettings?.isEnabled() ?? settingsUnavailable)) return;
+          if (!localSettings?.isEnabled()) return;
           try {
             await apiClient.lookup(parseResult.song.md5);
           } catch (error) {

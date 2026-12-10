@@ -41,7 +41,6 @@ function initialize() {
         playerId: parseResult.user.playerId, locks: window.navigator.locks }) : undefined;
       const addStyle = typeof GM_addStyle === "function" ? GM_addStyle : undefined;
       let localSettings;
-      let settingsUnavailable = false;
       const ui = installSubmissionUi({
         document,
         window,
@@ -52,14 +51,13 @@ function initialize() {
         addStyle,
         logger,
         loadSong: playerLinkPage ? createLinkedSongLoader(window) : undefined,
-        canOpenSongMenu: () => localSettings?.isEnabled() ?? settingsUnavailable,
+        canOpenSongMenu: () => localSettings?.isEnabled() === true,
       });
       const settingsReady = installLinkSettings({ document, window, storage, addStyle,
-        onDisable: ui.closeMenu, songPage: !playerLinkPage })
+        onDisable: ui.closeMenu })
         .then((settings) => { localSettings = settings; })
         .catch(() => {
-          // A broken settings panel must not disable the original song workflow.
-          settingsUnavailable = true;
+          // Keep native menus available if the shared setting could not be initialized.
           logger.warn("LINK_SETTINGS_INIT_FAILED");
         });
       if (playerLinkPage) {
@@ -77,7 +75,7 @@ function initialize() {
       // Apps Scriptの起動・redirect待ちをユーザー操作より先に済ませる。
       // openWorkflow側の同一MD5 lookupはin-flight共有またはcache hitになる。
       void settingsReady.then(async () => {
-        if (!(localSettings?.isEnabled() ?? settingsUnavailable)) return;
+        if (!localSettings?.isEnabled()) return;
         try { await apiClient.lookup(parseResult.song.md5); }
         catch (error) {
           logger.debug("LOOKUP_PREFETCH_FAILED", error?.code ?? "INTERNAL_ERROR");

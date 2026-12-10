@@ -143,6 +143,30 @@ test("cancelling linked metadata loading aborts the request and does not cache a
   assert.equal(fetches, 2);
 });
 
+test("shared settings preserve an explicit opt-out and the original list position without rewriting legacy records", async (t) => {
+  const { window } = new JSDOM("", { url: profile });
+  t.after(() => window.close());
+  const links = { enabled: true, hidden: false, position: { x: 190, y: 80 } };
+  const song = { enabled: false, hidden: true, position: { x: 420, y: 150 } };
+  const values = new Map([
+    ["appamada.player-link-settings.v1", links],
+    ["appamada.song-page-settings.v1", song],
+  ]);
+  const storage = { get: async key => values.get(key), set: async (key, value) => { values.set(key, value); } };
+  const state = await installLinkSettings({ document: window.document, window, storage, onDisable() {} });
+  const panel = window.document.querySelector(".appamada-link-settings");
+  assert.equal(state.isEnabled(), false);
+  assert.equal(panel.hidden, false);
+  assert.equal(panel.style.left, "190px");
+  assert.equal(panel.style.top, "80px");
+  assert.equal(values.size, 2, "opening the panel does not rewrite either setting");
+  panel.querySelector("input").click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(values.get("appamada.context-menu-settings.v1"), { ...links, enabled: true });
+  assert.deepEqual(values.get("appamada.player-link-settings.v1"), links);
+  assert.deepEqual(values.get("appamada.song-page-settings.v1"), song);
+});
+
 test("settings title bar drag, clamp, ×, reopen and reload preserve the selected mode and position", async (t) => {
   let saved;
   const storage = { get: async () => saved, set: async (_key, value) => { saved = value; } };

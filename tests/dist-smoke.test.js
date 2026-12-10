@@ -16,6 +16,7 @@ const rawUrl =
   "https://raw.githubusercontent.com/monsta-bms/appamada-tools/main/dist/appamada_bmsir_submit.user.js";
 const apiUrlPattern = /apiUrl:\s*"(https:\/\/[^"\s]+)"/g;
 const linkedMd5 = "d".repeat(32);
+const settingsKey = "appamada.context-menu-settings.v1";
 
 async function linkedPage(t, { history = false, loggedIn = true, loadChart, respondToLookup } = {}) {
   const [source, song] = await Promise.all([
@@ -243,7 +244,7 @@ function configuredApiUrl(source) {
 function assertReleaseMetadata(source, apiUrl) {
   assert.equal(source.startsWith("// ==UserScript=="), true);
   assert.match(source, /^\/\/ @name\s+不放逸 BMSIR申請$/m);
-  assert.equal(source.match(/^\/\/ @version\s+(.+)$/m)?.[1], "0.4.13");
+  assert.equal(source.match(/^\/\/ @version\s+(.+)$/m)?.[1], "0.4.14");
   assert.doesNotMatch(source, /採用されると管理者の○反映時にkkj/);
   assert.match(source, /^\/\/ @run-at\s+document-idle$/m);
   assert.match(source, /^\/\/ @noframes$/m);
@@ -351,6 +352,10 @@ test("local candidate initializes old and new logged-in DOM with one lookup pref
       assert.match(details.url, /[?&]action=lookup(?:&|$)/);
     };
     dom.window.GM_addStyle = () => { styles += 1; };
+    dom.window.GM_getValue = (key) => key === settingsKey ? { enabled: true } : undefined;
+    dom.window.GM_setValue = () => {};
+    dom.window.GM_deleteValue = () => {};
+    dom.window.GM_listValues = () => [];
 
     assert.doesNotThrow(() => dom.window.eval(source));
     await new Promise(resolve => setImmediate(resolve));
@@ -362,21 +367,24 @@ test("local candidate initializes old and new logged-in DOM with one lookup pref
   }
 });
 
-test("song-page toggle preserves native context menus, persists on reload and is independent of the list setting", async (t) => {
+test("song and history pages share enablement, window position and visibility", async (t) => {
   const [source, html] = await Promise.all([
     readFile(builtDistUrl, "utf8"),
     readFile(new URL("logged-in-song-account-menu.html", fixtureUrl), "utf8"),
   ]);
-  const values = new Map([["appamada.player-link-settings.v1", { enabled: true, hidden: true }]]);
+  const legacy = { enabled: true, hidden: false, position: { x: 410, y: 140 } };
+  const values = new Map([["appamada.player-link-settings.v1", legacy]]);
   const tick = () => new Promise(resolve => setImmediate(resolve));
-  async function open() {
-    const { window } = new JSDOM(html, { url: pageUrl, runScripts: "outside-only" });
+  async function open(history = false) {
+    const url = history ? "https://bms-ir.org/new/player/history?id=222222" : pageUrl;
+    const { window } = new JSDOM(html, { url, runScripts: "outside-only" });
     t.after(() => { window.dispatchEvent(new window.Event("pagehide")); window.close(); });
     const { document } = window;
+    if (history) document.querySelector("main").innerHTML = `<a href="${pageUrl}">Fixture chart</a>`;
     const calls = [];
     window.GM = {
       getValue: async key => values.get(key),
-      setValue: async (key, value) => { values.set(key, value); },
+      setValue: async (key, value) => { values.set(key, structuredClone(value)); },
       deleteValue: async key => { values.delete(key); },
       listValues: async () => [...values.keys()],
     };
@@ -392,10 +400,12 @@ test("song-page toggle preserves native context menus, persists on reload and is
       document.querySelector(`main > ${tag}`).dispatchEvent(event);
       return event.defaultPrevented;
     };
-    return { document, panel, calls, rightClick, checkbox: panel.querySelector("input") };
+    return { window, document, panel, calls, rightClick, checkbox: panel.querySelector("input") };
   }
   const first = await open();
   assert.equal(first.panel.hidden, false);
+  assert.equal(first.panel.style.left, "410px");
+  assert.equal(first.panel.style.top, "140px");
   assert.equal(first.checkbox.checked, true);
   assert.equal(first.rightClick("h1"), true);
   assert.ok(first.document.querySelector(".appamada-menu"));
@@ -408,20 +418,43 @@ test("song-page toggle preserves native context menus, persists on reload and is
   assert.equal(first.rightClick("h1"), false);
   await tick();
 
-  const second = await open();
+  const second = await open(true);
   assert.equal(second.panel.hidden, true);
   assert.equal(second.checkbox.checked, false);
+  assert.equal(second.rightClick("a"), false);
   assert.deepEqual(second.calls, [], "do not prefetch when the feature is already off");
   second.document.querySelector(".appamada-link-settings-launcher").click();
   assert.equal(second.panel.hidden, false);
+  assert.equal(second.panel.style.left, "410px");
+  assert.equal(second.panel.style.top, "140px");
+  second.panel.getBoundingClientRect = () => ({ left: 410, top: 140, width: 240, height: 118 });
+  const pointer = (target, type, clientX, clientY) => {
+    const event = new second.window.MouseEvent(type, { bubbles: true, button: 0, clientX, clientY });
+    Object.defineProperty(event, "pointerId", { value: 1 });
+    target.dispatchEvent(event);
+  };
+  pointer(second.panel.querySelector(".appamada-link-settings-bar"), "pointerdown", 420, 150);
+  pointer(second.window, "pointermove", 310, 98);
+  pointer(second.window, "pointerup", 310, 98);
   second.checkbox.click();
-  assert.equal(second.rightClick("h2", true), false);
-  assert.equal(second.rightClick("h2"), true);
-  second.document.querySelector('[data-action="new"]').click();
+  assert.equal(second.rightClick("a", true), false);
+  assert.equal(second.rightClick("a"), true);
   await tick();
-  assert.match(second.document.querySelector(".appamada-modal").textContent, /新規譜面申請/);
-  assert.deepEqual(second.calls, ["GET"]);
-  assert.deepEqual(values.get("appamada.player-link-settings.v1"), { enabled: true, hidden: true });
+  assert.deepEqual(second.calls, []);
+  first.window.dispatchEvent(new first.window.Event("focus"));
+  await tick();
+  assert.equal(first.panel.hidden, false);
+  assert.equal(first.checkbox.checked, true);
+  assert.equal(first.panel.style.left, "300px");
+  assert.equal(first.panel.style.top, "88px");
+  assert.equal(first.rightClick("h2", true), false);
+  assert.equal(first.rightClick("h2"), true);
+  first.document.querySelector('[data-action="new"]').click();
+  await tick();
+  assert.match(first.document.querySelector(".appamada-modal").textContent, /新規譜面申請/);
+  assert.deepEqual(first.calls, ["GET"]);
+  assert.deepEqual(values.get(settingsKey), { enabled: true, hidden: false, position: { x: 300, y: 88 } });
+  assert.deepEqual(values.get("appamada.player-link-settings.v1"), legacy);
 });
 
 test("local candidate explains login requirement without installing submission controls or making requests", async () => {
@@ -479,7 +512,7 @@ test("local candidate saves offline in GM storage and resends after page reopen 
     assert.fail("bundle did not settle");
   }
   for (const storageApi of ["modern", "legacy"]) {
-    const values = new Map();
+    const values = new Map([[settingsKey, { enabled: true }]]);
     const posted = [];
     let time = Date.now();
     function page(offline) {
@@ -526,7 +559,7 @@ test("local candidate saves offline in GM storage and resends after page reopen 
     await until(() => first.window.document.querySelector(".appamada-submit").textContent.includes("保存済み"));
     assert.equal(posted.length, 0);
     const saved = [...values.entries()].find(([key]) => key.includes("entry."))[1];
-    assert.equal(saved.payload.client_version, "0.4.13");
+    assert.equal(saved.payload.client_version, "0.4.14");
     assert.equal(saved.payload.bmsir_user_name, "FixtureUser");
     assert.equal(saved.payload.bmsir_player_id, "123456");
     first.window.dispatchEvent(new first.window.Event("pagehide"));

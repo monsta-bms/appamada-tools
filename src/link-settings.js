@@ -1,5 +1,6 @@
-const SETTINGS_KEY = "appamada.player-link-settings.v1";
-const SONG_SETTINGS_KEY = "appamada.song-page-settings.v1";
+const SETTINGS_KEY = "appamada.context-menu-settings.v1";
+const LEGACY_LINK_KEY = "appamada.player-link-settings.v1";
+const LEGACY_SONG_KEY = "appamada.song-page-settings.v1";
 const STYLE = `
 .appamada-link-settings,.appamada-link-settings-launcher{position:fixed;right:12px;top:min(180px,32vh);z-index:11990;box-sizing:border-box;color:#222;background:#fff;border:1px solid #777;font:13px/1.4 system-ui,"Segoe UI",sans-serif;color-scheme:light}
 .appamada-link-settings{width:min(240px,calc(100vw - 16px));box-shadow:0 3px 14px #0005}
@@ -26,14 +27,29 @@ function readPosition(value) {
   return Number.isFinite(value?.x) && Number.isFinite(value?.y) ? { x: value.x, y: value.y } : null;
 }
 
-export async function installLinkSettings({ document, window, storage, addStyle, onDisable, songPage = false }) {
-  const key = songPage ? SONG_SETTINGS_KEY : SETTINGS_KEY;
-  const scope = songPage ? "譜面個別ページの申請" : "曲リンクの申請";
-  let stored;
+function readState(stored) {
+  return { enabled: stored?.enabled === true, hidden: stored?.hidden === true, position: readPosition(stored?.position) };
+}
+
+async function readSettings(storage) {
+  const stored = await storage?.get(SETTINGS_KEY);
+  if (!storage || stored !== undefined) return readState(stored);
+  const [links, song] = await Promise.all([storage.get(LEGACY_LINK_KEY), storage.get(LEGACY_SONG_KEY)]);
+  // Preserve opt-outs when the old settings disagree. Prefer the position and
+  // visibility of the original draggable list panel, falling back to the song panel.
+  return {
+    enabled: links?.enabled !== false && song?.enabled !== false &&
+      (links?.enabled === true || song?.enabled === true),
+    hidden: (links?.hidden ?? song?.hidden) === true,
+    position: readPosition(links?.position) ?? readPosition(song?.position),
+  };
+}
+
+export async function installLinkSettings({ document, window, storage, addStyle, onDisable }) {
+  let state;
   let savingFailed = false;
-  try { stored = await storage?.get(key); } catch { savingFailed = true; }
-  const state = { enabled: typeof stored?.enabled === "boolean" ? stored.enabled : songPage, hidden: stored?.hidden === true,
-    position: readPosition(stored?.position) };
+  try { state = await readSettings(storage); }
+  catch { state = readState(); savingFailed = true; }
   const panel = make(document, "section");
   panel.setAttribute("aria-label", "不放逸 右クリック設定");
   const bar = make(document, "div", "bar");
@@ -46,8 +62,8 @@ export async function installLinkSettings({ document, window, storage, addStyle,
   const checkbox = document.createElement("input");
   checkbox.type = "checkbox";
   checkbox.checked = state.enabled;
-  label.append(checkbox, songPage ? "曲名・artistの右クリックで申請" : "曲リンクの右クリックで申請");
-  const help = make(document, "p", "help", "Shift＋右クリックで通常のメニュー。");
+  label.append(checkbox, "右クリックで不放逸に申請");
+  const help = make(document, "p", "help", "譜面ページ・曲リンク一覧で共通。Shift＋右クリックで通常のメニュー。");
   const notice = make(document, "p", "help");
   notice.setAttribute("role", "status");
   function warn() { notice.textContent = "設定はこのページでのみ保持されます。"; }
@@ -67,10 +83,18 @@ export async function installLinkSettings({ document, window, storage, addStyle,
   document.body.append(panel, launcher);
 
   let pending = Promise.resolve();
-  function save() {
+  let revision = 0;
+  let dirty = {};
+  function save(changes) {
+    revision++;
     if (!storage) return;
-    const snapshot = { ...state };
-    pending = pending.then(() => storage.set(key, snapshot)).catch(warn);
+    const snapshot = { ...dirty, ...changes };
+    dirty = snapshot;
+    pending = pending.then(async () => {
+      const latest = await readSettings(storage);
+      await storage.set(SETTINGS_KEY, { ...latest, ...snapshot });
+      if (dirty === snapshot) dirty = {};
+    }).catch(warn);
   }
 
   function place(node, position) {
@@ -85,7 +109,8 @@ export async function installLinkSettings({ document, window, storage, addStyle,
   function render() {
     panel.hidden = state.hidden;
     launcher.hidden = !state.hidden;
-    launcher.setAttribute("aria-label", `不放逸の設定を表示（${scope}：${state.enabled ? "オン" : "オフ"}）`);
+    checkbox.checked = state.enabled;
+    launcher.setAttribute("aria-label", `不放逸の設定を表示（右クリック申請：${state.enabled ? "オン" : "オフ"}）`);
     place(state.hidden ? launcher : panel, state.position);
   }
 
@@ -95,7 +120,7 @@ export async function installLinkSettings({ document, window, storage, addStyle,
     const current = drag;
     drag = null;
     if (bar.hasPointerCapture?.(current.id)) bar.releasePointerCapture(current.id);
-    if (current.moved) save();
+    if (current.moved) save({ position: state.position });
   }
 
   bar.addEventListener("pointerdown", (event) => {
@@ -116,12 +141,27 @@ export async function installLinkSettings({ document, window, storage, addStyle,
   window.addEventListener("blur", finishDrag);
   window.addEventListener("resize", render);
 
+  async function refreshSettings() {
+    if (!storage) return;
+    const current = revision;
+    try {
+      await pending;
+      const latest = await readSettings(storage);
+      if (current !== revision || drag || Object.keys(dirty).length) return;
+      if (state.enabled && !latest.enabled) onDisable();
+      state = latest;
+      render();
+    } catch { warn(); }
+  }
+  window.addEventListener("focus", refreshSettings);
+  window.addEventListener("pageshow", (event) => { if (event.persisted) void refreshSettings(); });
+
   function setHidden(hidden) {
     finishDrag();
     state.hidden = hidden;
     render();
     (hidden ? launcher : checkbox).focus();
-    save();
+    save({ hidden });
   }
   hide.addEventListener("click", () => setHidden(true));
   launcher.addEventListener("click", () => setHidden(false));
@@ -134,7 +174,7 @@ export async function installLinkSettings({ document, window, storage, addStyle,
     state.enabled = checkbox.checked;
     if (!state.enabled) onDisable();
     render();
-    save();
+    save({ enabled: state.enabled });
   });
   render();
   return Object.freeze({ isEnabled: () => state.enabled });
