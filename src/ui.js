@@ -74,6 +74,8 @@ const STYLE = `
 .appamada-menu button,.appamada-modal button{font:inherit}
 .appamada-menu button{display:block;width:100%;padding:8px 10px;text-align:left;border:0;background:transparent;border-radius:5px;color:inherit;cursor:pointer}
 .appamada-menu button:hover,.appamada-menu button:focus{background:#e8eef8;outline:2px solid #4b75b8}
+.appamada-menu .appamada-link{display:block;padding:8px 10px;text-decoration:underline}
+.appamada-menu .appamada-link,.appamada-modal .appamada-link{color:#174c8a}
 .appamada-overlay{position:fixed;inset:0;z-index:12010;display:grid;place-items:center;padding:20px;background:#0008}
 .appamada-modal{box-sizing:border-box;width:min(680px,100%);max-height:90vh;overflow:auto;padding:20px;background:#fff;color:#222;color-scheme:light;border-radius:12px;box-shadow:0 14px 40px #0006}
 .appamada-modal-header{display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid #ddd}
@@ -128,14 +130,16 @@ export function errorMessageFor(code) {
     : "申請を処理できませんでした。時間を置いて再度お試しください。";
 }
 
-export function retryDescription(entry, now = Date.now()) {
+export function retryDescription(entry, now = Date.now(), autoSync = true) {
   if (entry.status === "sent") return "申請を受け付けました。難易度表への反映・承認完了を示すものではありません。";
   if (entry.status === "rejected") return "受付不可の控えです。自動で再送しません。控えの削除は申請の撤回ではありません。";
   if (entry.status === "review" || entry.blocked) return "確認が必要なため自動送信しません。原本の控えを保存して確認してください。";
   if (entry.manualOnly) return "自動再送は保留しています。設定や対応版を確認後、「送信待ちを再送」で再開できます。元の申請内容・識別子は変更しません。";
   const time = new Date(entry.nextAttemptAt);
-  const next = entry.nextAttemptAt > now && Number.isFinite(time.getTime())
-    ? `次の自動再送は${time.toLocaleString("ja-JP")}以降です。` : "このページを開いている間、順番に自動再送します。";
+  const hasWait = entry.nextAttemptAt > now && Number.isFinite(time.getTime());
+  const next = autoSync
+    ? (hasWait ? `次の自動再送は${time.toLocaleString("ja-JP")}以降です。` : "このページを開いている間、順番に自動再送します。")
+    : `${hasWait ? `再送可能になるのは${time.toLocaleString("ja-JP")}以降です。` : ""}曲ページを開くか「保存した提案」から再送してください。`;
   if (entry.status === "sending") return `受付結果がまだ確定していません。取り消さず、同じ識別子で確認し直します。${next}`;
   return `${entry.errorCode === "RATE_LIMITED" ? "投稿間隔の制限が終わるのを待っています。" : ""}${next}`;
 }
@@ -172,14 +176,15 @@ export function installSubmissionUi({
   cryptoObject = window.crypto,
   addStyle,
   logger,
+  loadSong,
 }) {
-  const resolvedSongElements = resolveSongElements(document);
-  if (!resolvedSongElements.ok) {
+  const resolvedSongElements = loadSong ? null : resolveSongElements(document);
+  if (resolvedSongElements && !resolvedSongElements.ok) {
     const error = new Error("Parsed song elements are no longer available");
     error.code = resolvedSongElements.error;
     throw error;
   }
-  const { titleElement, artistElement } = resolvedSongElements;
+  const { titleElement, artistElement } = resolvedSongElements ?? {};
 
   if (typeof addStyle === "function") {
     addStyle(STYLE);
@@ -193,6 +198,7 @@ export function installSubmissionUi({
   let activeMenu = null;
   let activeModal = null;
   let lookupUnavailableUntil = 0;
+  const describeRetry = (entry) => retryDescription(entry, Date.now(), !loadSong);
 
   function markLookupUnavailable(code) {
     if (isCommunicationError(code)) lookupUnavailableUntil = Date.now() + 30_000;
@@ -200,7 +206,8 @@ export function installSubmissionUi({
 
   function offlineInfo(shell) {
     shell.content.append(statusNode(document, OFFLINE_NOTICE), statusNode(document,
-      outbox ? "提案はこのブラウザに保存され、通信が回復したら順番に送信されます。"
+      outbox ? (loadSong ? "提案はこのブラウザに保存されます。再送するには、曲ページを開くか「保存した提案」をご利用ください。"
+        : "提案はこのブラウザに保存され、通信が回復したら順番に送信されます。")
         : errorMessageFor("OUTBOX_STORAGE_UNAVAILABLE"), outbox ? "info" : "error"));
   }
 
@@ -210,6 +217,7 @@ export function installSubmissionUi({
   }
 
   function closeModal() {
+    activeModal?.cancelLoad?.();
     activeModal?.overlay.remove();
     activeModal = null;
   }
@@ -284,21 +292,21 @@ export function installSubmissionUi({
     return button;
   }
 
-  function commonPayload(applicationType, comment) {
+  function commonPayload(song, applicationType, comment) {
     return {
       application_type: applicationType,
       request_id: createRequestId(cryptoObject),
-      md5: parsedPage.song.md5,
+      md5: song.md5,
       proposed_level: "",
       comment,
       bmsir_user_name: parsedPage.user.name,
       bmsir_player_id: parsedPage.user.playerId,
-      ir_url: parsedPage.song.irUrl,
+      ir_url: song.irUrl,
       client_version: clientVersion,
     };
   }
 
-  async function runSubmit({ payload, button, updateDisabled, statusContainer, offline = false }) {
+  async function runSubmit({ song, payload, button, updateDisabled, statusContainer, offline = false }) {
     if (button.dataset.submitting === "true") return;
     button.dataset.submitting = "true";
     button.textContent = offline ? "保存中…" : "送信中…";
@@ -306,7 +314,7 @@ export function installSubmissionUi({
     statusContainer.replaceChildren(statusNode(document, offline ? "提案をブラウザに保存しています。" : "申請を送信しています。"));
     try {
       if (outbox) {
-        const entry = await outbox.enqueue(payload, parsedPage.song, { defer: offline });
+        const entry = await outbox.enqueue(payload, song, { defer: offline });
         const result = offline ? entry : await outbox.send(entry.payload.request_id);
         if (result.status === "sent") {
           statusContainer.replaceChildren(statusNode(document, "申請を送信しました。", "success"));
@@ -322,7 +330,7 @@ export function installSubmissionUi({
           const reason = result.errorCode && !isCommunicationError(result.errorCode)
             ? `${errorMessageFor(result.errorCode)} ` : "";
           statusContainer.replaceChildren(statusNode(document,
-            `${isCommunicationError(result.errorCode) ? `${OFFLINE_NOTICE}。 ` : ""}${reason}提案をブラウザに保存しました。まだ送信完了していません。${retryDescription(result)}右クリックの「保存した提案」から確認できます。`));
+            `${isCommunicationError(result.errorCode) ? `${OFFLINE_NOTICE}。 ` : ""}${reason}提案をブラウザに保存しました。まだ送信完了していません。${describeRetry(result)}右クリックの「保存した提案」から確認できます。`));
           button.textContent = "保存済み（送信待ち）";
         }
         button.dataset.completed = "true";
@@ -356,7 +364,7 @@ export function installSubmissionUi({
     updateDisabled();
   }
 
-  function renderChange(chart, offline = false) {
+  function renderChange(song, chart, offline = false) {
     const shell = modalShell("不放逸 難易度変更申請");
     if (offline) offlineInfo(shell);
     shell.content.append(
@@ -448,21 +456,21 @@ export function installSubmissionUi({
     });
     submit.addEventListener("click", () => {
       if (submit.disabled) return;
-      const payload = commonPayload("change", comment.value.normalize("NFC"));
+      const payload = commonPayload(song, "change", comment.value.normalize("NFC"));
       payload.proposed_level = selectedLevel;
-      void runSubmit({ payload, button: submit, updateDisabled: update, statusContainer, offline });
+      void runSubmit({ song, payload, button: submit, updateDisabled: update, statusContainer, offline });
     });
     update();
   }
 
-  function renderNew(offline = false) {
+  function renderNew(song, offline = false) {
     const shell = modalShell("不放逸 新規譜面申請");
     if (offline) offlineInfo(shell);
     shell.content.append(
       facts([
-        ["曲名", parsedPage.song.title],
-        ["artist", parsedPage.song.artist],
-        ["md5", parsedPage.song.md5],
+        ["曲名", song.title],
+        ["artist", song.artist],
+        ["md5", song.md5],
         ["投稿者", parsedPage.user.name],
       ]),
       element(document, "p", { className: "appamada-subheading", text: "難易度" }),
@@ -517,18 +525,18 @@ export function installSubmissionUi({
 
     submit.addEventListener("click", () => {
       if (submit.disabled) return;
-      const payload = commonPayload("new", comment.value.normalize("NFC"));
+      const payload = commonPayload(song, "new", comment.value.normalize("NFC"));
       Object.assign(payload, {
-        title: parsedPage.song.title,
-        artist: parsedPage.song.artist,
+        title: song.title,
+        artist: song.artist,
         proposed_level: selectedLevel,
       });
-      void runSubmit({ payload, button: submit, updateDisabled: update, statusContainer, offline });
+      void runSubmit({ song, payload, button: submit, updateDisabled: update, statusContainer, offline });
     });
     update();
   }
 
-  function renderDelete(chart, offline = false) {
+  function renderDelete(song, chart, offline = false) {
     const shell = modalShell("不放逸 削除申請");
     if (offline) offlineInfo(shell);
     shell.content.append(
@@ -565,25 +573,63 @@ export function installSubmissionUi({
 
     submit.addEventListener("click", () => {
       if (submit.disabled) return;
-      const payload = commonPayload("delete", comment.value.normalize("NFC"));
+      const payload = commonPayload(song, "delete", comment.value.normalize("NFC"));
       payload.proposed_level = "削除";
-      void runSubmit({ payload, button: submit, updateDisabled: update, statusContainer, offline });
+      void runSubmit({ song, payload, button: submit, updateDisabled: update, statusContainer, offline });
     });
     update();
   }
 
-  async function openWorkflow(applicationType) {
+  async function openWorkflow(applicationType, linkedSong) {
     closeMenu();
-    function renderOffline() {
-      if (applicationType === "change") renderChange(parsedPage.song, true);
-      else if (applicationType === "delete") renderDelete(parsedPage.song, true);
-      else renderNew(true);
-    }
-    if (lookupUnavailableUntil > Date.now()) { renderOffline(); return; }
     const shell = modalShell("不放逸 申請");
-    shell.content.append(statusNode(document, "登録状況を確認しています。"));
+    let song = parsedPage.song;
+    let pendingLookup;
+    if (linkedSong) {
+      const lookupPaused = lookupUnavailableUntil > Date.now();
+      shell.content.append(statusNode(document, lookupPaused ? "BMS-IRの譜面情報を確認しています。"
+        : "BMS-IRの譜面情報と不放逸の登録状況を確認しています。"));
+      const controller = new window.AbortController();
+      shell.cancelLoad = () => controller.abort();
+      const pendingSong = loadSong(linkedSong.lookupUrl, controller.signal);
+      if (!lookupPaused) {
+        // The verified link identifies the lookup target before metadata arrives.
+        // Handle rejection now, even if the metadata fails or the form is closed meanwhile.
+        pendingLookup = apiClient.lookup(linkedSong.md5).then(
+          (value) => ({ ok: true, value }),
+          (error) => ({ ok: false, error }),
+        );
+      }
+      const result = await pendingSong;
+      if (activeModal !== shell) return;
+      shell.cancelLoad = null;
+      if (!result.ok || result.song.md5 !== linkedSong.md5) {
+        shell.content.replaceChildren(statusNode(document,
+          result.ok || result.error === "MD5_MISMATCH" ? errorMessageFor("MD5_MISMATCH") :
+            "リンク先の譜面情報を確認できませんでした。曲ページを開いて申請してください。", "error"));
+        const link = element(document, "a", { className: "appamada-link", text: "曲ページを新しいタブで開く" });
+        link.href = linkedSong.href;
+        link.target = "_blank";
+        link.rel = "noopener";
+        shell.content.append(link);
+        return;
+      }
+      song = result.song;
+    }
+    function renderOffline() {
+      if (applicationType === "change") renderChange(song, song, true);
+      else if (applicationType === "delete") renderDelete(song, song, true);
+      else renderNew(song, true);
+    }
+    if (!pendingLookup && lookupUnavailableUntil > Date.now()) { renderOffline(); return; }
+    shell.content.replaceChildren(statusNode(document, "登録状況を確認しています。"));
     try {
-      const lookup = await apiClient.lookup(parsedPage.song.md5);
+      let lookup;
+      if (pendingLookup) {
+        const settled = await pendingLookup;
+        if (!settled.ok) throw settled.error;
+        lookup = settled.value;
+      } else lookup = await apiClient.lookup(song.md5);
       if (activeModal !== shell) return;
       lookupUnavailableUntil = 0;
       if (!lookup.ok) {
@@ -605,9 +651,9 @@ export function installSubmissionUi({
         );
         return;
       }
-      if (applicationType === "change") renderChange(lookup.chart);
-      else if (applicationType === "delete") renderDelete(lookup.chart);
-      else renderNew();
+      if (applicationType === "change") renderChange(song, lookup.chart);
+      else if (applicationType === "delete") renderDelete(song, lookup.chart);
+      else renderNew(song);
     } catch (error) {
       const code = error instanceof ApiClientError ? error.code : "INTERNAL_ERROR";
       logger?.debug?.("LOOKUP_FAILED", code);
@@ -623,7 +669,8 @@ export function installSubmissionUi({
     closeMenu();
     const shell = modalShell("不放逸 保存した提案");
     shell.content.append(statusNode(document,
-      "このブラウザに保存した提案です。BMS-IRの譜面ページを開いている間、送信待ちの提案を順番に送信します。"));
+      loadSong ? "このブラウザに保存した提案です。「送信待ちを再送」で再送できます。" :
+        "このブラウザに保存した提案です。BMS-IRの譜面ページを開いている間、送信待ちの提案を順番に送信します。"));
     const actions = element(document, "div", { className: "appamada-actions" });
     const retry = element(document, "button", { className: "appamada-submit", type: "button", text: "送信待ちを再送" });
     const refresh = element(document, "button", { className: "appamada-close", type: "button", text: "表示を更新" });
@@ -642,7 +689,7 @@ export function installSubmissionUi({
         items.append(statusNode(document, `正常な提案：${entries.length}件 ／ 要確認：${issues.filter(issue => issue.blocked).length}件` +
           (issues.some(issue => !issue.blocked) ? ` ／ 記録警告：${issues.filter(issue => !issue.blocked).length}件` : "")));
         if (queue && (queue.blocked || queue.manualOnly || queue.nextAttemptAt > Date.now())) {
-          items.append(statusNode(document, `先頭の提案を待っています。${queue.errorCode ? errorMessageFor(queue.errorCode) : ""}${retryDescription(queue)}後続の提案も申請順を保って待機します。`));
+          items.append(statusNode(document, `先頭の提案を待っています。${queue.errorCode ? errorMessageFor(queue.errorCode) : ""}${describeRetry(queue)}後続の提案も申請順を保って待機します。`));
         }
         if (unidentifiedCount) items.append(statusNode(document,
           `所有者を確認できない保存データが${unidentifiedCount}件あります。内容の表示・送信・通常の控え出力は行いません。原本は保存領域に残しています。`, "error"));
@@ -664,7 +711,7 @@ export function installSubmissionUi({
             ["状態", states[entry.status]], ["コメント", entry.payload.comment],
           ]));
           if (entry.errorCode && entry.status !== "sent") item.append(statusNode(document, errorMessageFor(entry.errorCode), "error"));
-          item.append(statusNode(document, retryDescription(entry)));
+          item.append(statusNode(document, describeRetry(entry)));
           const remove = element(document, "button", { className: "appamada-close", type: "button",
             text: ["sent", "rejected"].includes(entry.status) ? "控えを消す" : "保存を取り消す" });
           const completed = ["sent", "rejected"].includes(entry.status);
@@ -686,7 +733,9 @@ export function installSubmissionUi({
       status.replaceChildren(statusNode(document, "保存した提案を確認・送信しています。"));
       try {
         await outbox.flush({ manual: true });
-        status.replaceChildren(statusNode(document, "送信状況を確認してください。通信不調や投稿間隔の制限がある場合は、時間を置いて再送します。"));
+        status.replaceChildren(statusNode(document, loadSong
+          ? "送信状況を確認してください。送信待ちの場合は、時間を置いてもう一度お試しください。"
+          : "送信状況を確認してください。通信不調や投稿間隔の制限がある場合は、時間を置いて再送します。"));
       } catch (error) { status.replaceChildren(statusNode(document, errorMessageFor(error.code), "error")); }
       retry.disabled = false;
       await updateList();
@@ -710,8 +759,8 @@ export function installSubmissionUi({
     if (activeModal?.savedRefresh) void activeModal.savedRefresh();
   });
 
-  function showMenu(event) {
-    if (event.shiftKey) return;
+  function showMenu(event, linkedSong) {
+    if (event.shiftKey) { closeMenu(); return; }
     event.preventDefault();
     closeMenu();
     const menu = element(document, "div", { className: "appamada-menu" });
@@ -725,8 +774,19 @@ export function installSubmissionUi({
       const button = element(document, "button", { text: label, type: "button" });
       button.dataset.action = type;
       button.setAttribute("role", "menuitem");
-      button.addEventListener("click", () => void openWorkflow(type));
+      button.addEventListener("click", () => void openWorkflow(type, linkedSong));
       menu.append(button);
+    }
+    if (linkedSong) {
+      const link = element(document, "a", { className: "appamada-link", text: "曲ページを新しいタブで開く" });
+      link.href = linkedSong.href;
+      link.target = "_blank";
+      link.rel = "noopener";
+      link.setAttribute("role", "menuitem");
+      link.addEventListener("click", () => window.setTimeout(() => {
+        if (activeMenu === menu) closeMenu();
+      }, 0));
+      menu.append(link);
     }
     if (outbox) {
       const saved = element(document, "button", { text: "保存した提案", type: "button" });
@@ -756,8 +816,8 @@ export function installSubmissionUi({
     }
   }
 
-  titleElement.addEventListener("contextmenu", showMenu);
-  artistElement.addEventListener("contextmenu", showMenu);
+  titleElement?.addEventListener("contextmenu", showMenu);
+  artistElement?.addEventListener("contextmenu", showMenu);
   document.addEventListener("click", onDocumentClick);
   document.addEventListener("keydown", onKeyDown);
   window.addEventListener("scroll", closeMenu, true);
@@ -767,12 +827,13 @@ export function installSubmissionUi({
     closeMenu,
     closeModal,
     markLookupUnavailable,
+    showMenu,
     destroy() {
       closeMenu();
       closeModal();
       unsubscribe?.();
-      titleElement.removeEventListener("contextmenu", showMenu);
-      artistElement.removeEventListener("contextmenu", showMenu);
+      titleElement?.removeEventListener("contextmenu", showMenu);
+      artistElement?.removeEventListener("contextmenu", showMenu);
       document.removeEventListener("click", onDocumentClick);
       document.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("scroll", closeMenu, true);

@@ -1,0 +1,197 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import { JSDOM } from "jsdom";
+import { createLinkedSongLoader, isPlayerLinkPage, resolveLinkTarget } from "../src/player-links.js";
+import { installLinkSettings } from "../src/link-settings.js";
+
+const profile = "https://bms-ir.org/new/player?id=123456";
+const md5 = "b89279d026c9d40d0f5eedde2e25b920";
+const songUrl = `https://bms-ir.org/new/song?songmd5=${md5}&view=new`;
+const songHtml = await readFile(new URL("./fixtures/logged-in-song-account-menu.html", import.meta.url), "utf8");
+
+test("only the two BMS-IR player paths are eligible", () => {
+  for (const url of [profile, profile.replace("/player?", "/player/history?").replace("//bms-ir", "//www.bms-ir")]) {
+    assert.equal(isPlayerLinkPage(url), true);
+  }
+  for (const url of [songUrl, profile.replace("/player?", "/player/records?"), profile.replace("https:", "http:"),
+    profile.replace("bms-ir.org", "bms-ir.org.example.com"), profile.replace(".org", ".org:8443")]) {
+    assert.equal(isPlayerLinkPage(url), false);
+  }
+});
+
+test("trusted song links preserve their original destination but use an exact same-origin lookup URL", (t) => {
+  const { window } = new JSDOM('<a><b>曲名</b></a><p>artist</p>', { url: profile });
+  t.after(() => window.close());
+  const a = window.document.querySelector("a");
+  const nested = a.firstChild;
+  const destination = `https://www.bms-ir.org/new/song?songmd5=${md5.toUpperCase()}&view=both#rank`;
+  a.setAttribute("href", destination);
+  assert.deepEqual(resolveLinkTarget(nested, profile), { md5, href: destination, lookupUrl: songUrl });
+  for (const url of [destination.replace("www.bms-ir.org", "other.example"), destination.replace("https:", "http:"),
+    destination.replace("www.bms-ir.org", "user@www.bms-ir.org"), destination.replace("/song?", "/song/extra?"),
+    `/new/song?songmd5=${md5}&songmd5=${md5}`, "/new/song?songmd5=broken", "javascript:void(0)"]) {
+    a.setAttribute("href", url);
+    assert.equal(resolveLinkTarget(nested, profile), null, url);
+  }
+  a.href = songUrl;
+  a.setAttribute("download", "");
+  assert.equal(resolveLinkTarget(nested, profile), null);
+  a.removeAttribute("download");
+  assert.equal(resolveLinkTarget(window.document.querySelector("p"), profile), null);
+  const nav = window.document.createElement("nav");
+  nav.append(a);
+  assert.equal(resolveLinkTarget(nested, profile), null);
+});
+
+test("linked chart loading checks the hash and does not run fetched scripts or modify the page", async (t) => {
+  const { window } = new JSDOM("<p>current document</p>", { url: profile, runScripts: "dangerously" });
+  t.after(() => window.close());
+  let fetches = 0;
+  const body = songHtml + "<script>window.executed = true;</script>";
+  window.fetch = async (url, options) => {
+    fetches++;
+    assert.equal(url, songUrl);
+    assert.equal(options.method, "GET");
+    assert.equal(options.mode, "same-origin");
+    assert.equal(options.credentials, "same-origin");
+    assert.equal(options.redirect, "error");
+    return { ok: true, headers: { get: () => "text/html; charset=UTF-8" }, text: async () => body };
+  };
+  const signal = new window.AbortController().signal;
+  const loadSong = createLinkedSongLoader(window);
+  const load = (url = songUrl) => loadSong(url, signal);
+  const result = await load();
+  assert.equal(result.song.title, "図書室のエルザ [FOX]");
+  assert.equal(result.song.md5, md5);
+  assert.equal(window.executed, undefined);
+  assert.equal(window.document.body.innerHTML, "<p>current document</p>");
+  assert.equal(fetches, 1);
+});
+
+test("failed status, content type and hash verification are not cached", async (t) => {
+  const { window } = new JSDOM("", { url: profile });
+  t.after(() => window.close());
+  const badHash = songHtml.replace(`hash: ${md5}`, `hash: ${"a".repeat(32)}`);
+  const responses = [
+    { ok: true, type: "text/html", body: badHash },
+    { ok: false, type: "text/html", body: songHtml },
+    { ok: true, type: "application/json", body: songHtml },
+    { ok: true, type: "text/html", body: songHtml },
+  ];
+  let fetches = 0;
+  window.fetch = async () => {
+    const { ok, type, body } = responses[fetches++];
+    return { ok, headers: { get: () => type }, text: async () => body };
+  };
+  const signal = new window.AbortController().signal;
+  const load = createLinkedSongLoader(window);
+  assert.equal((await load(songUrl, signal)).error, "MD5_MISMATCH");
+  assert.equal((await load(songUrl, signal)).error, "LINKED_SONG_UNAVAILABLE");
+  assert.equal((await load(songUrl, signal)).error, "LINKED_SONG_UNAVAILABLE");
+  assert.equal((await load(songUrl.replace("//bms-ir", "//www.bms-ir"), signal)).ok, false);
+  assert.equal((await load(songUrl, signal)).ok, true);
+  assert.equal(fetches, 4);
+});
+
+test("verified song cache is per page and per MD5, expires in 60s and does not extend on hits", async (t) => {
+  const { window } = new JSDOM("", { url: profile });
+  t.after(() => window.close());
+  const reads = [];
+  window.fetch = async (url) => {
+    const requested = new URL(url).searchParams.get("songmd5");
+    reads.push(requested);
+    return { ok: true, headers: { get: () => "text/html" },
+      text: async () => songHtml.replaceAll(md5, requested) };
+  };
+  let time = 100;
+  const load = createLinkedSongLoader(window, { now: () => time });
+  const signal = new window.AbortController().signal;
+  const otherMd5 = "d".repeat(32);
+  await load(songUrl, signal);
+  time += 59_999;
+  assert.equal((await load(songUrl.replace(md5, md5.toUpperCase()), signal)).song.md5, md5);
+  assert.deepEqual(reads, [md5]);
+  assert.equal((await load(songUrl.replace(md5, otherMd5), signal)).song.md5, otherMd5);
+  time++;
+  assert.equal((await load(songUrl, signal)).ok, true);
+  assert.deepEqual(reads, [md5, otherMd5, md5]);
+  const anotherPageLoader = createLinkedSongLoader(window);
+  assert.equal((await anotherPageLoader(songUrl, signal)).ok, true);
+  assert.deepEqual(reads, [md5, otherMd5, md5, md5]);
+});
+
+test("cancelling linked metadata loading aborts the request and does not cache a late reply", async (t) => {
+  const { window } = new JSDOM("", { url: profile });
+  t.after(() => window.close());
+  const controller = new window.AbortController();
+  let requestSignal, release;
+  let fetches = 0;
+  const reply = { ok: true, headers: { get: () => "text/html" }, text: async () => songHtml };
+  window.fetch = async (_url, { signal }) => {
+    if (++fetches > 1) return reply;
+    requestSignal = signal;
+    return new Promise(resolve => { release = () => resolve(reply); });
+  };
+  const load = createLinkedSongLoader(window);
+  const loading = load(songUrl, controller.signal);
+  controller.abort();
+  assert.equal(requestSignal.aborted, true);
+  release();
+  assert.equal((await loading).ok, false);
+  assert.equal((await load(songUrl, new window.AbortController().signal)).ok, true);
+  assert.equal(fetches, 2);
+});
+
+test("settings title bar drag, clamp, ×, reopen and reload preserve the selected mode and position", async (t) => {
+  let saved;
+  const storage = { get: async () => saved, set: async (_key, value) => { saved = value; } };
+  let disabled = 0;
+  const open = async () => {
+    const { window } = new JSDOM("", { url: profile });
+    t.after(() => window.close());
+    const { document } = window;
+    const state = await installLinkSettings({ document, window, storage, onDisable: () => disabled++ });
+    const panel = document.querySelector(".appamada-link-settings");
+    return { window, panel, state, launcher: document.querySelector(".appamada-link-settings-launcher"),
+      bar: panel.querySelector(".appamada-link-settings-bar"), close: panel.querySelector("button"),
+      checkbox: panel.querySelector("input") };
+  };
+  const { window, panel, state, launcher, bar, close, checkbox } = await open();
+  panel.getBoundingClientRect = () => ({ left: 750, top: 150, width: 240, height: 115 });
+  const pointer = (node, type, x, y) => {
+    const event = new window.MouseEvent(type, { button: 0, clientX: x, clientY: y, bubbles: true });
+    Object.defineProperty(event, "pointerId", { value: 1 });
+    node.dispatchEvent(event);
+  };
+  assert.equal(state.isEnabled(), false);
+  checkbox.click();
+  assert.equal(state.isEnabled(), true);
+  pointer(close, "pointerdown", 920, 165);
+  pointer(window, "pointermove", 605, 95);
+  assert.equal(panel.style.left, "", "× is not a drag handle");
+  pointer(bar.firstChild, "pointerdown", 755, 155);
+  pointer(window, "pointermove", 605, 85);
+  pointer(window, "pointerup", 605, 85);
+  assert.equal(panel.style.left, "600px");
+  assert.equal(panel.style.top, "80px");
+  pointer(bar, "pointerdown", 755, 155);
+  pointer(window, "pointermove", 3000, -100);
+  pointer(window, "pointerup", 3000, -100);
+  assert.equal(panel.style.left, `${window.innerWidth - 244}px`);
+  assert.equal(panel.style.top, "4px");
+  close.click();
+  assert.equal(panel.hidden, true);
+  assert.equal(launcher.hidden, false);
+  assert.equal(state.isEnabled(), true, "hiding the settings must not disable the feature");
+  await new Promise(resolve => setImmediate(resolve));
+  const reloaded = await open();
+  assert.equal(reloaded.panel.hidden, true);
+  assert.equal(reloaded.state.isEnabled(), true);
+  reloaded.launcher.click();
+  assert.equal(reloaded.panel.hidden, false);
+  assert.equal(reloaded.panel.style.top, "4px");
+  reloaded.checkbox.click();
+  assert.equal(reloaded.state.isEnabled(), false);
+  assert.equal(disabled, 1);
+});

@@ -1,10 +1,14 @@
 // ==UserScript==
 // @name         不放逸 BMSIR申請
 // @namespace    https://github.com/monsta-bms/appamada-tools
-// @version      0.4.10
+// @version      0.4.12
 // @description  BMSIRから不放逸への譜面申請を補助します
 // @match        https://bms-ir.org/new/song*
 // @match        https://www.bms-ir.org/new/song*
+// @match        https://bms-ir.org/new/player?*
+// @match        https://www.bms-ir.org/new/player?*
+// @match        https://bms-ir.org/new/player/history?*
+// @match        https://www.bms-ir.org/new/player/history?*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_addStyle
 // @grant        GM.getValue

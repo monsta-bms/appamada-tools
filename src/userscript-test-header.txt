@@ -5,6 +5,10 @@
 // @description  BMSIRから不放逸テスト申請一覧への譜面申請を補助します
 // @match        https://bms-ir.org/new/song*
 // @match        https://www.bms-ir.org/new/song*
+// @match        https://bms-ir.org/new/player?*
+// @match        https://www.bms-ir.org/new/player?*
+// @match        https://bms-ir.org/new/player/history?*
+// @match        https://www.bms-ir.org/new/player/history?*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_addStyle
 // @grant        GM.getValue

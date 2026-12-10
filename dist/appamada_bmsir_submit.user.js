@@ -1,10 +1,14 @@
 // ==UserScript==
 // @name         不放逸 BMSIR申請
 // @namespace    https://github.com/monsta-bms/appamada-tools
-// @version      0.4.10
+// @version      0.4.12
 // @description  BMSIRから不放逸への譜面申請を補助します
 // @match        https://bms-ir.org/new/song*
 // @match        https://www.bms-ir.org/new/song*
+// @match        https://bms-ir.org/new/player?*
+// @match        https://www.bms-ir.org/new/player?*
+// @match        https://bms-ir.org/new/player/history?*
+// @match        https://www.bms-ir.org/new/player/history?*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_addStyle
 // @grant        GM.getValue
@@ -290,7 +294,7 @@
   var MD5_INFO_PATTERN = /^ranking_key:\s*([0-9a-f]{32})\s*\/\s*hash:\s*([0-9a-f]{32})(?:\s*\/|$)/i;
   var MD5_PATTERN2 = /^[0-9a-f]{32}$/i;
   var PLAYER_ID_PATTERN = /^\d{1,20}$/;
-  var SONG_HOSTNAMES = /* @__PURE__ */ new Set(["bms-ir.org", "www.bms-ir.org"]);
+  var BMSIR_HOSTNAMES = /* @__PURE__ */ new Set(["bms-ir.org", "www.bms-ir.org"]);
   var SONG_LAYOUTS = Object.freeze([
     Object.freeze({ name: "current", containerSelector: "#box > main#main-content" }),
     Object.freeze({ name: "legacy", containerSelector: "#box" })
@@ -441,15 +445,20 @@
       legacyMd5InfoMatches: matchingMd5Count("#box > p.muted")
     });
   }
-  function parseSong(document2, pageUrl) {
+  function parseBmsirSongUrl(pageUrl) {
     const page = parseUrl(pageUrl);
-    if (!page || page.protocol !== "https:" || !SONG_HOSTNAMES.has(page.hostname) || page.pathname !== "/new/song") {
+    if (!page || page.protocol !== "https:" || !BMSIR_HOSTNAMES.has(page.hostname) || page.username || page.password || page.port || page.pathname !== "/new/song") {
       return failure(PARSER_ERRORS.NOT_SONG_PAGE);
     }
     const urlMd5Values = page.searchParams.getAll("songmd5");
     if (urlMd5Values.length !== 1 || !MD5_PATTERN2.test(urlMd5Values[0])) {
       return failure(PARSER_ERRORS.MD5_INVALID);
     }
+    return { ok: true, md5: urlMd5Values[0].toLowerCase() };
+  }
+  function parseSong(document2, pageUrl) {
+    const target = parseBmsirSongUrl(pageUrl);
+    if (!target.ok) return target;
     const resolved = resolveSongElements(document2);
     if (!resolved.ok) return resolved;
     const { titleElement, artistElement, md5InfoElement } = resolved;
@@ -468,7 +477,7 @@
     if (codePointLength(artist) > 500) {
       return failure(PARSER_ERRORS.ARTIST_TOO_LONG);
     }
-    const md5 = urlMd5Values[0].toLowerCase();
+    const { md5 } = target;
     const rankingKey = md5Match[1].toLowerCase();
     const hash = md5Match[2].toLowerCase();
     if (md5 !== rankingKey || md5 !== hash) {
@@ -721,10 +730,10 @@
       return legacy;
     }
     if (["getValue", "setValue", "deleteValue", "listValues"].some((name) => typeof modern?.[name] === "function") || ["get", "set", "remove", "keys"].some((name) => typeof legacy[name] === "function")) {
-      const unavailable = async () => {
+      const unavailable2 = async () => {
         throw new OutboxError("OUTBOX_STORAGE_UNAVAILABLE");
       };
-      return { get: unavailable, set: unavailable, remove: unavailable, keys: unavailable };
+      return { get: unavailable2, set: unavailable2, remove: unavailable2, keys: unavailable2 };
     }
     return null;
   }
@@ -1235,6 +1244,8 @@
 .appamada-menu button,.appamada-modal button{font:inherit}
 .appamada-menu button{display:block;width:100%;padding:8px 10px;text-align:left;border:0;background:transparent;border-radius:5px;color:inherit;cursor:pointer}
 .appamada-menu button:hover,.appamada-menu button:focus{background:#e8eef8;outline:2px solid #4b75b8}
+.appamada-menu .appamada-link{display:block;padding:8px 10px;text-decoration:underline}
+.appamada-menu .appamada-link,.appamada-modal .appamada-link{color:#174c8a}
 .appamada-overlay{position:fixed;inset:0;z-index:12010;display:grid;place-items:center;padding:20px;background:#0008}
 .appamada-modal{box-sizing:border-box;width:min(680px,100%);max-height:90vh;overflow:auto;padding:20px;background:#fff;color:#222;color-scheme:light;border-radius:12px;box-shadow:0 14px 40px #0006}
 .appamada-modal-header{display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid #ddd}
@@ -1283,13 +1294,14 @@
   function errorMessageFor(code) {
     return Object.hasOwn(ERROR_MESSAGES, code) ? ERROR_MESSAGES[code] : "申請を処理できませんでした。時間を置いて再度お試しください。";
   }
-  function retryDescription(entry, now = Date.now()) {
+  function retryDescription(entry, now = Date.now(), autoSync = true) {
     if (entry.status === "sent") return "申請を受け付けました。難易度表への反映・承認完了を示すものではありません。";
     if (entry.status === "rejected") return "受付不可の控えです。自動で再送しません。控えの削除は申請の撤回ではありません。";
     if (entry.status === "review" || entry.blocked) return "確認が必要なため自動送信しません。原本の控えを保存して確認してください。";
     if (entry.manualOnly) return "自動再送は保留しています。設定や対応版を確認後、「送信待ちを再送」で再開できます。元の申請内容・識別子は変更しません。";
     const time = new Date(entry.nextAttemptAt);
-    const next = entry.nextAttemptAt > now && Number.isFinite(time.getTime()) ? `次の自動再送は${time.toLocaleString("ja-JP")}以降です。` : "このページを開いている間、順番に自動再送します。";
+    const hasWait = entry.nextAttemptAt > now && Number.isFinite(time.getTime());
+    const next = autoSync ? hasWait ? `次の自動再送は${time.toLocaleString("ja-JP")}以降です。` : "このページを開いている間、順番に自動再送します。" : `${hasWait ? `再送可能になるのは${time.toLocaleString("ja-JP")}以降です。` : ""}曲ページを開くか「保存した提案」から再送してください。`;
     if (entry.status === "sending") return `受付結果がまだ確定していません。取り消さず、同じ識別子で確認し直します。${next}`;
     return `${entry.errorCode === "RATE_LIMITED" ? "投稿間隔の制限が終わるのを待っています。" : ""}${next}`;
   }
@@ -1327,15 +1339,16 @@
     clientVersion = "0.0.0",
     cryptoObject = window2.crypto,
     addStyle,
-    logger: logger2
+    logger: logger2,
+    loadSong
   }) {
-    const resolvedSongElements = resolveSongElements(document2);
-    if (!resolvedSongElements.ok) {
+    const resolvedSongElements = loadSong ? null : resolveSongElements(document2);
+    if (resolvedSongElements && !resolvedSongElements.ok) {
       const error = new Error("Parsed song elements are no longer available");
       error.code = resolvedSongElements.error;
       throw error;
     }
-    const { titleElement, artistElement } = resolvedSongElements;
+    const { titleElement, artistElement } = resolvedSongElements ?? {};
     if (typeof addStyle === "function") {
       addStyle(STYLE);
     } else if (!document2.querySelector("style[data-appamada-style]")) {
@@ -1347,13 +1360,14 @@
     let activeMenu = null;
     let activeModal = null;
     let lookupUnavailableUntil = 0;
+    const describeRetry = (entry) => retryDescription(entry, Date.now(), !loadSong);
     function markLookupUnavailable(code) {
       if (isCommunicationError(code)) lookupUnavailableUntil = Date.now() + 3e4;
     }
     function offlineInfo(shell) {
       shell.content.append(statusNode(document2, OFFLINE_NOTICE), statusNode(
         document2,
-        outbox ? "提案はこのブラウザに保存され、通信が回復したら順番に送信されます。" : errorMessageFor("OUTBOX_STORAGE_UNAVAILABLE"),
+        outbox ? loadSong ? "提案はこのブラウザに保存されます。再送するには、曲ページを開くか「保存した提案」をご利用ください。" : "提案はこのブラウザに保存され、通信が回復したら順番に送信されます。" : errorMessageFor("OUTBOX_STORAGE_UNAVAILABLE"),
         outbox ? "info" : "error"
       ));
     }
@@ -1362,6 +1376,7 @@
       activeMenu = null;
     }
     function closeModal() {
+      activeModal?.cancelLoad?.();
       activeModal?.overlay.remove();
       activeModal = null;
     }
@@ -1429,20 +1444,20 @@
       button.addEventListener("click", () => onSelect(level));
       return button;
     }
-    function commonPayload(applicationType, comment) {
+    function commonPayload(song, applicationType, comment) {
       return {
         application_type: applicationType,
         request_id: createRequestId(cryptoObject),
-        md5: parsedPage.song.md5,
+        md5: song.md5,
         proposed_level: "",
         comment,
         bmsir_user_name: parsedPage.user.name,
         bmsir_player_id: parsedPage.user.playerId,
-        ir_url: parsedPage.song.irUrl,
+        ir_url: song.irUrl,
         client_version: clientVersion
       };
     }
-    async function runSubmit({ payload, button, updateDisabled, statusContainer, offline = false }) {
+    async function runSubmit({ song, payload, button, updateDisabled, statusContainer, offline = false }) {
       if (button.dataset.submitting === "true") return;
       button.dataset.submitting = "true";
       button.textContent = offline ? "保存中…" : "送信中…";
@@ -1450,7 +1465,7 @@
       statusContainer.replaceChildren(statusNode(document2, offline ? "提案をブラウザに保存しています。" : "申請を送信しています。"));
       try {
         if (outbox) {
-          const entry = await outbox.enqueue(payload, parsedPage.song, { defer: offline });
+          const entry = await outbox.enqueue(payload, song, { defer: offline });
           const result2 = offline ? entry : await outbox.send(entry.payload.request_id);
           if (result2.status === "sent") {
             statusContainer.replaceChildren(statusNode(document2, "申請を送信しました。", "success"));
@@ -1466,7 +1481,7 @@
             const reason = result2.errorCode && !isCommunicationError(result2.errorCode) ? `${errorMessageFor(result2.errorCode)} ` : "";
             statusContainer.replaceChildren(statusNode(
               document2,
-              `${isCommunicationError(result2.errorCode) ? `${OFFLINE_NOTICE}。 ` : ""}${reason}提案をブラウザに保存しました。まだ送信完了していません。${retryDescription(result2)}右クリックの「保存した提案」から確認できます。`
+              `${isCommunicationError(result2.errorCode) ? `${OFFLINE_NOTICE}。 ` : ""}${reason}提案をブラウザに保存しました。まだ送信完了していません。${describeRetry(result2)}右クリックの「保存した提案」から確認できます。`
             ));
             button.textContent = "保存済み（送信待ち）";
           }
@@ -1498,7 +1513,7 @@
       button.textContent = offline ? "ブラウザに保存" : "申請を送信";
       updateDisabled();
     }
-    function renderChange(chart, offline = false) {
+    function renderChange(song, chart, offline = false) {
       const shell = modalShell("不放逸 難易度変更申請");
       if (offline) offlineInfo(shell);
       shell.content.append(
@@ -1580,20 +1595,20 @@
       });
       submit.addEventListener("click", () => {
         if (submit.disabled) return;
-        const payload = commonPayload("change", comment.value.normalize("NFC"));
+        const payload = commonPayload(song, "change", comment.value.normalize("NFC"));
         payload.proposed_level = selectedLevel;
-        void runSubmit({ payload, button: submit, updateDisabled: update, statusContainer, offline });
+        void runSubmit({ song, payload, button: submit, updateDisabled: update, statusContainer, offline });
       });
       update();
     }
-    function renderNew(offline = false) {
+    function renderNew(song, offline = false) {
       const shell = modalShell("不放逸 新規譜面申請");
       if (offline) offlineInfo(shell);
       shell.content.append(
         facts([
-          ["曲名", parsedPage.song.title],
-          ["artist", parsedPage.song.artist],
-          ["md5", parsedPage.song.md5],
+          ["曲名", song.title],
+          ["artist", song.artist],
+          ["md5", song.md5],
           ["投稿者", parsedPage.user.name]
         ]),
         element(document2, "p", { className: "appamada-subheading", text: "難易度" })
@@ -1643,17 +1658,17 @@
       }
       submit.addEventListener("click", () => {
         if (submit.disabled) return;
-        const payload = commonPayload("new", comment.value.normalize("NFC"));
+        const payload = commonPayload(song, "new", comment.value.normalize("NFC"));
         Object.assign(payload, {
-          title: parsedPage.song.title,
-          artist: parsedPage.song.artist,
+          title: song.title,
+          artist: song.artist,
           proposed_level: selectedLevel
         });
-        void runSubmit({ payload, button: submit, updateDisabled: update, statusContainer, offline });
+        void runSubmit({ song, payload, button: submit, updateDisabled: update, statusContainer, offline });
       });
       update();
     }
-    function renderDelete(chart, offline = false) {
+    function renderDelete(song, chart, offline = false) {
       const shell = modalShell("不放逸 削除申請");
       if (offline) offlineInfo(shell);
       shell.content.append(
@@ -1687,27 +1702,64 @@
       }
       submit.addEventListener("click", () => {
         if (submit.disabled) return;
-        const payload = commonPayload("delete", comment.value.normalize("NFC"));
+        const payload = commonPayload(song, "delete", comment.value.normalize("NFC"));
         payload.proposed_level = "削除";
-        void runSubmit({ payload, button: submit, updateDisabled: update, statusContainer, offline });
+        void runSubmit({ song, payload, button: submit, updateDisabled: update, statusContainer, offline });
       });
       update();
     }
-    async function openWorkflow(applicationType) {
+    async function openWorkflow(applicationType, linkedSong) {
       closeMenu();
-      function renderOffline() {
-        if (applicationType === "change") renderChange(parsedPage.song, true);
-        else if (applicationType === "delete") renderDelete(parsedPage.song, true);
-        else renderNew(true);
+      const shell = modalShell("不放逸 申請");
+      let song = parsedPage.song;
+      let pendingLookup;
+      if (linkedSong) {
+        const lookupPaused = lookupUnavailableUntil > Date.now();
+        shell.content.append(statusNode(document2, lookupPaused ? "BMS-IRの譜面情報を確認しています。" : "BMS-IRの譜面情報と不放逸の登録状況を確認しています。"));
+        const controller = new window2.AbortController();
+        shell.cancelLoad = () => controller.abort();
+        const pendingSong = loadSong(linkedSong.lookupUrl, controller.signal);
+        if (!lookupPaused) {
+          pendingLookup = apiClient.lookup(linkedSong.md5).then(
+            (value) => ({ ok: true, value }),
+            (error) => ({ ok: false, error })
+          );
+        }
+        const result = await pendingSong;
+        if (activeModal !== shell) return;
+        shell.cancelLoad = null;
+        if (!result.ok || result.song.md5 !== linkedSong.md5) {
+          shell.content.replaceChildren(statusNode(
+            document2,
+            result.ok || result.error === "MD5_MISMATCH" ? errorMessageFor("MD5_MISMATCH") : "リンク先の譜面情報を確認できませんでした。曲ページを開いて申請してください。",
+            "error"
+          ));
+          const link = element(document2, "a", { className: "appamada-link", text: "曲ページを新しいタブで開く" });
+          link.href = linkedSong.href;
+          link.target = "_blank";
+          link.rel = "noopener";
+          shell.content.append(link);
+          return;
+        }
+        song = result.song;
       }
-      if (lookupUnavailableUntil > Date.now()) {
+      function renderOffline() {
+        if (applicationType === "change") renderChange(song, song, true);
+        else if (applicationType === "delete") renderDelete(song, song, true);
+        else renderNew(song, true);
+      }
+      if (!pendingLookup && lookupUnavailableUntil > Date.now()) {
         renderOffline();
         return;
       }
-      const shell = modalShell("不放逸 申請");
-      shell.content.append(statusNode(document2, "登録状況を確認しています。"));
+      shell.content.replaceChildren(statusNode(document2, "登録状況を確認しています。"));
       try {
-        const lookup = await apiClient.lookup(parsedPage.song.md5);
+        let lookup;
+        if (pendingLookup) {
+          const settled = await pendingLookup;
+          if (!settled.ok) throw settled.error;
+          lookup = settled.value;
+        } else lookup = await apiClient.lookup(song.md5);
         if (activeModal !== shell) return;
         lookupUnavailableUntil = 0;
         if (!lookup.ok) {
@@ -1729,9 +1781,9 @@
           );
           return;
         }
-        if (applicationType === "change") renderChange(lookup.chart);
-        else if (applicationType === "delete") renderDelete(lookup.chart);
-        else renderNew();
+        if (applicationType === "change") renderChange(song, lookup.chart);
+        else if (applicationType === "delete") renderDelete(song, lookup.chart);
+        else renderNew(song);
       } catch (error) {
         const code = error instanceof ApiClientError ? error.code : "INTERNAL_ERROR";
         logger2?.debug?.("LOOKUP_FAILED", code);
@@ -1747,7 +1799,7 @@
       const shell = modalShell("不放逸 保存した提案");
       shell.content.append(statusNode(
         document2,
-        "このブラウザに保存した提案です。BMS-IRの譜面ページを開いている間、送信待ちの提案を順番に送信します。"
+        loadSong ? "このブラウザに保存した提案です。「送信待ちを再送」で再送できます。" : "このブラウザに保存した提案です。BMS-IRの譜面ページを開いている間、送信待ちの提案を順番に送信します。"
       ));
       const actions = element(document2, "div", { className: "appamada-actions" });
       const retry = element(document2, "button", { className: "appamada-submit", type: "button", text: "送信待ちを再送" });
@@ -1766,7 +1818,7 @@
           items.replaceChildren();
           items.append(statusNode(document2, `正常な提案：${entries.length}件 ／ 要確認：${issues.filter((issue) => issue.blocked).length}件` + (issues.some((issue) => !issue.blocked) ? ` ／ 記録警告：${issues.filter((issue) => !issue.blocked).length}件` : "")));
           if (queue && (queue.blocked || queue.manualOnly || queue.nextAttemptAt > Date.now())) {
-            items.append(statusNode(document2, `先頭の提案を待っています。${queue.errorCode ? errorMessageFor(queue.errorCode) : ""}${retryDescription(queue)}後続の提案も申請順を保って待機します。`));
+            items.append(statusNode(document2, `先頭の提案を待っています。${queue.errorCode ? errorMessageFor(queue.errorCode) : ""}${describeRetry(queue)}後続の提案も申請順を保って待機します。`));
           }
           if (unidentifiedCount) items.append(statusNode(
             document2,
@@ -1794,7 +1846,7 @@
               ["コメント", entry.payload.comment]
             ]));
             if (entry.errorCode && entry.status !== "sent") item.append(statusNode(document2, errorMessageFor(entry.errorCode), "error"));
-            item.append(statusNode(document2, retryDescription(entry)));
+            item.append(statusNode(document2, describeRetry(entry)));
             const remove = element(document2, "button", {
               className: "appamada-close",
               type: "button",
@@ -1824,7 +1876,7 @@
         status.replaceChildren(statusNode(document2, "保存した提案を確認・送信しています。"));
         try {
           await outbox.flush({ manual: true });
-          status.replaceChildren(statusNode(document2, "送信状況を確認してください。通信不調や投稿間隔の制限がある場合は、時間を置いて再送します。"));
+          status.replaceChildren(statusNode(document2, loadSong ? "送信状況を確認してください。送信待ちの場合は、時間を置いてもう一度お試しください。" : "送信状況を確認してください。通信不調や投稿間隔の制限がある場合は、時間を置いて再送します。"));
         } catch (error) {
           status.replaceChildren(statusNode(document2, errorMessageFor(error.code), "error"));
         }
@@ -1849,8 +1901,11 @@
     const unsubscribe = outbox?.subscribe(() => {
       if (activeModal?.savedRefresh) void activeModal.savedRefresh();
     });
-    function showMenu(event) {
-      if (event.shiftKey) return;
+    function showMenu(event, linkedSong) {
+      if (event.shiftKey) {
+        closeMenu();
+        return;
+      }
       event.preventDefault();
       closeMenu();
       const menu = element(document2, "div", { className: "appamada-menu" });
@@ -1864,8 +1919,19 @@
         const button = element(document2, "button", { text: label, type: "button" });
         button.dataset.action = type;
         button.setAttribute("role", "menuitem");
-        button.addEventListener("click", () => void openWorkflow(type));
+        button.addEventListener("click", () => void openWorkflow(type, linkedSong));
         menu.append(button);
+      }
+      if (linkedSong) {
+        const link = element(document2, "a", { className: "appamada-link", text: "曲ページを新しいタブで開く" });
+        link.href = linkedSong.href;
+        link.target = "_blank";
+        link.rel = "noopener";
+        link.setAttribute("role", "menuitem");
+        link.addEventListener("click", () => window2.setTimeout(() => {
+          if (activeMenu === menu) closeMenu();
+        }, 0));
+        menu.append(link);
       }
       if (outbox) {
         const saved = element(document2, "button", { text: "保存した提案", type: "button" });
@@ -1892,8 +1958,8 @@
         closeModal();
       }
     }
-    titleElement.addEventListener("contextmenu", showMenu);
-    artistElement.addEventListener("contextmenu", showMenu);
+    titleElement?.addEventListener("contextmenu", showMenu);
+    artistElement?.addEventListener("contextmenu", showMenu);
     document2.addEventListener("click", onDocumentClick);
     document2.addEventListener("keydown", onKeyDown);
     window2.addEventListener("scroll", closeMenu, true);
@@ -1902,12 +1968,13 @@
       closeMenu,
       closeModal,
       markLookupUnavailable,
+      showMenu,
       destroy() {
         closeMenu();
         closeModal();
         unsubscribe?.();
-        titleElement.removeEventListener("contextmenu", showMenu);
-        artistElement.removeEventListener("contextmenu", showMenu);
+        titleElement?.removeEventListener("contextmenu", showMenu);
+        artistElement?.removeEventListener("contextmenu", showMenu);
         document2.removeEventListener("click", onDocumentClick);
         document2.removeEventListener("keydown", onKeyDown);
         window2.removeEventListener("scroll", closeMenu, true);
@@ -1916,60 +1983,308 @@
     });
   }
 
+  // src/player-links.js
+  var LINK_PAGE_PATHS = /* @__PURE__ */ new Set(["/new/player", "/new/player/history"]);
+  var BMSIR_ORIGINS = /* @__PURE__ */ new Set(["https://bms-ir.org", "https://www.bms-ir.org"]);
+  var SONG_CACHE_TTL_MS = 6e4;
+  var SONG_CACHE_LIMIT = 32;
+  function isPlayerLinkPage(pageUrl) {
+    try {
+      const page = new URL(pageUrl);
+      return BMSIR_ORIGINS.has(page.origin) && !page.username && !page.password && LINK_PAGE_PATHS.has(page.pathname);
+    } catch {
+      return false;
+    }
+  }
+  function linkedSongUrl(anchor, pageUrl) {
+    if (!anchor?.hasAttribute("href") || anchor.hasAttribute("download") || !isPlayerLinkPage(pageUrl)) {
+      return null;
+    }
+    let url;
+    try {
+      url = new URL(anchor.getAttribute("href"), pageUrl);
+    } catch {
+      return null;
+    }
+    if (!BMSIR_ORIGINS.has(url.origin)) return null;
+    const target = parseBmsirSongUrl(url);
+    if (!target.ok) return null;
+    return { md5: target.md5, href: url.href, lookupUrl: new URL(`/new/song?songmd5=${target.md5}&view=new`, pageUrl).href };
+  }
+  function resolveLinkTarget(target, pageUrl) {
+    const anchor = target?.closest?.("a[href]");
+    if (!anchor || anchor.closest("#user, nav, form, .appamada-menu, .appamada-overlay")) return null;
+    return linkedSongUrl(anchor, pageUrl);
+  }
+  function unavailable() {
+    return { ok: false, error: "LINKED_SONG_UNAVAILABLE" };
+  }
+  function createLinkedSongLoader(window2, { now = () => window2.performance.now() } = {}) {
+    const cache = /* @__PURE__ */ new Map();
+    return async (url, signal) => {
+      const page = window2.location.href;
+      const target = parseBmsirSongUrl(url);
+      if (signal.aborted || !isPlayerLinkPage(page) || !target.ok || new URL(url).origin !== window2.location.origin) {
+        return unavailable();
+      }
+      const canonical = new URL(`/new/song?songmd5=${target.md5}&view=new`, page).href;
+      const cached = cache.get(canonical);
+      if (cached?.expiresAt > now()) return cached.result;
+      cache.delete(canonical);
+      const result = await fetchLinkedSong(window2, canonical, signal);
+      if (signal.aborted) return unavailable();
+      if (result.ok) {
+        const verified = Object.freeze({ ok: true, song: Object.freeze(result.song) });
+        cache.set(canonical, { expiresAt: now() + SONG_CACHE_TTL_MS, result: verified });
+        if (cache.size > SONG_CACHE_LIMIT) cache.delete(cache.keys().next().value);
+        return verified;
+      }
+      return result;
+    };
+  }
+  async function fetchLinkedSong(window2, url, signal) {
+    const request = new window2.AbortController();
+    const abort = () => request.abort();
+    signal.addEventListener("abort", abort, { once: true });
+    const timeout = window2.setTimeout(abort, 8e3);
+    try {
+      const response = await window2.fetch(url, {
+        method: "GET",
+        mode: "same-origin",
+        credentials: "same-origin",
+        redirect: "error",
+        signal: request.signal
+      });
+      if (request.signal.aborted || !response.ok || !/^text\/html(?:;|$)/i.test(response.headers.get("content-type") ?? "")) {
+        return unavailable();
+      }
+      const html = await response.text();
+      if (request.signal.aborted) return unavailable();
+      const template = window2.document.createElement("template");
+      template.innerHTML = html;
+      return parseSong(template.content, url);
+    } catch {
+      return unavailable();
+    } finally {
+      window2.clearTimeout(timeout);
+      signal.removeEventListener("abort", abort);
+    }
+  }
+
+  // src/link-settings.js
+  var SETTINGS_KEY = "appamada.player-link-settings.v1";
+  var STYLE2 = `
+.appamada-link-settings,.appamada-link-settings-launcher{position:fixed;right:12px;top:min(180px,32vh);z-index:11990;box-sizing:border-box;color:#222;background:#fff;border:1px solid #777;font:13px/1.4 system-ui,"Segoe UI",sans-serif;color-scheme:light}
+.appamada-link-settings{width:min(240px,calc(100vw - 16px));box-shadow:0 3px 14px #0005}
+.appamada-link-settings[hidden],.appamada-link-settings-launcher[hidden]{display:none!important}
+.appamada-link-settings-bar{display:flex;justify-content:space-between;align-items:center;min-height:32px;background:#eef0f2;border-bottom:1px solid #ccc;cursor:move;touch-action:none;user-select:none}
+.appamada-link-settings-title{padding:4px 8px;font-weight:600}
+.appamada-link-settings .appamada-link-settings-hide{align-self:stretch;width:36px;min-height:32px;padding:0;border:0;background:transparent;color:#222;font:20px system-ui;cursor:pointer}
+.appamada-link-settings .appamada-link-settings-hide:hover{background:#a51d2d;color:#fff}
+.appamada-link-settings-launcher{padding:5px 9px;cursor:pointer}
+.appamada-link-settings-body{padding:9px;overflow:auto;max-height:calc(100dvh - 58px)}
+.appamada-link-settings-body label{display:flex;align-items:center;gap:6px;cursor:pointer}
+.appamada-link-settings-body input{appearance:auto;margin:0;accent-color:#244f91}
+.appamada-link-settings-help{margin:6px 0 0;color:#444}
+`;
+  function make(document2, tag, className, text) {
+    const element2 = document2.createElement(tag);
+    element2.className = `appamada-link-settings${className ? `-${className}` : ""}`;
+    if (text) element2.textContent = text;
+    return element2;
+  }
+  function readPosition(value) {
+    return Number.isFinite(value?.x) && Number.isFinite(value?.y) ? { x: value.x, y: value.y } : null;
+  }
+  async function installLinkSettings({ document: document2, window: window2, storage, addStyle, onDisable }) {
+    let stored;
+    let savingFailed = false;
+    try {
+      stored = await storage?.get(SETTINGS_KEY);
+    } catch {
+      savingFailed = true;
+    }
+    const state = {
+      enabled: stored?.enabled === true,
+      hidden: stored?.hidden === true,
+      position: readPosition(stored?.position)
+    };
+    const panel = make(document2, "section");
+    panel.setAttribute("aria-label", "不放逸 右クリック設定");
+    const bar = make(document2, "div", "bar");
+    const title = make(document2, "span", "title", "不放逸 右クリック設定");
+    const hide = make(document2, "button", "hide", "×");
+    hide.type = "button";
+    hide.setAttribute("aria-label", "設定を非表示");
+    const body = make(document2, "div", "body");
+    const label = document2.createElement("label");
+    const checkbox = document2.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = state.enabled;
+    label.append(checkbox, "曲リンクの右クリックで申請");
+    const help = make(document2, "p", "help", "Shift＋右クリックで通常のメニュー。");
+    const notice = make(document2, "p", "help");
+    notice.setAttribute("role", "status");
+    function warn() {
+      notice.textContent = "設定はこのページでのみ保持されます。";
+    }
+    if (!storage || savingFailed) warn();
+    body.append(label, help, notice);
+    bar.append(title, hide);
+    panel.append(bar, body);
+    const launcher = make(document2, "button", "launcher", "不放逸");
+    launcher.type = "button";
+    if (typeof addStyle === "function") addStyle(STYLE2);
+    else {
+      const style = document2.createElement("style");
+      style.textContent = STYLE2;
+      document2.head.append(style);
+    }
+    document2.body.append(panel, launcher);
+    let pending = Promise.resolve();
+    function save() {
+      if (!storage) return;
+      const snapshot = { ...state };
+      pending = pending.then(() => storage.set(SETTINGS_KEY, snapshot)).catch(warn);
+    }
+    function place(node, position) {
+      if (!position) return null;
+      const rect = node.getBoundingClientRect();
+      const x = Math.max(4, Math.min(position.x, window2.innerWidth - rect.width - 4));
+      const y = Math.max(4, Math.min(position.y, window2.innerHeight - rect.height - 4));
+      Object.assign(node.style, { left: `${x}px`, top: `${y}px`, right: "auto" });
+      return { x, y };
+    }
+    function render() {
+      panel.hidden = state.hidden;
+      launcher.hidden = !state.hidden;
+      launcher.setAttribute("aria-label", `不放逸の設定を表示（曲リンクの申請：${state.enabled ? "オン" : "オフ"}）`);
+      place(state.hidden ? launcher : panel, state.position);
+    }
+    let drag;
+    function finishDrag() {
+      if (!drag) return;
+      const current = drag;
+      drag = null;
+      if (bar.hasPointerCapture?.(current.id)) bar.releasePointerCapture(current.id);
+      if (current.moved) save();
+    }
+    bar.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || drag || event.target.closest?.("button")) return;
+      const rect = panel.getBoundingClientRect();
+      drag = { id: event.pointerId, x: event.clientX - rect.left, y: event.clientY - rect.top, moved: false };
+      bar.setPointerCapture?.(event.pointerId);
+    });
+    window2.addEventListener("pointermove", (event) => {
+      if (drag?.id !== event.pointerId) return;
+      state.position = place(panel, { x: event.clientX - drag.x, y: event.clientY - drag.y });
+      drag.moved = true;
+    });
+    const finishPointer = (event) => {
+      if (drag?.id === event.pointerId) finishDrag();
+    };
+    window2.addEventListener("pointerup", finishPointer);
+    window2.addEventListener("pointercancel", finishPointer);
+    bar.addEventListener("lostpointercapture", finishPointer);
+    window2.addEventListener("blur", finishDrag);
+    window2.addEventListener("resize", render);
+    function setHidden(hidden) {
+      finishDrag();
+      state.hidden = hidden;
+      render();
+      (hidden ? launcher : checkbox).focus();
+      save();
+    }
+    hide.addEventListener("click", () => setHidden(true));
+    launcher.addEventListener("click", () => setHidden(false));
+    panel.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      setHidden(true);
+    });
+    checkbox.addEventListener("change", () => {
+      state.enabled = checkbox.checked;
+      if (!state.enabled) onDisable();
+      render();
+      save();
+    });
+    render();
+    return Object.freeze({ isEnabled: () => state.enabled });
+  }
+
   // src/submission-main.js
-  var CLIENT_VERSION = "0.4.10";
+  var CLIENT_VERSION = "0.4.12";
   var DEBUG = false;
   var logger = createLogger({ debug: DEBUG });
-  var parseResult = parseBmsirPage(document, location.href);
-  if (!parseResult.ok) {
-    showSubmissionUnavailable(document, location.href, parseResult.error);
-    logger.warn("PARSE_FAILED", {
-      code: parseResult.error,
-      ...collectDomDiagnostics(document, location.href)
-    });
-  } else {
-    try {
-      const apiClient = createApiClient({
-        apiUrl: "https://appamada-submission-gateway.monsta3228gsl.workers.dev/api",
-        gmRequest: GM_xmlhttpRequest
+  var playerLinkPage = isPlayerLinkPage(location.href);
+  var songPage = location.pathname === "/new/song";
+  if (playerLinkPage || songPage) initialize();
+  function initialize() {
+    const parseResult = playerLinkPage ? parseLoggedInUser(document, location.href) : parseBmsirPage(document, location.href);
+    if (!parseResult.ok) {
+      if (playerLinkPage) return;
+      showSubmissionUnavailable(document, location.href, parseResult.error);
+      logger.warn("PARSE_FAILED", {
+        code: parseResult.error,
+        ...collectDomDiagnostics(document, location.href)
       });
-      const storage = createGmStorage({
-        modern: typeof GM === "object" ? GM : void 0,
-        legacy: {
-          get: typeof GM_getValue === "function" ? GM_getValue : void 0,
-          set: typeof GM_setValue === "function" ? GM_setValue : void 0,
-          remove: typeof GM_deleteValue === "function" ? GM_deleteValue : void 0,
-          keys: typeof GM_listValues === "function" ? GM_listValues : void 0
+    } else {
+      try {
+        const apiClient = createApiClient({
+          apiUrl: "https://appamada-submission-gateway.monsta3228gsl.workers.dev/api",
+          gmRequest: GM_xmlhttpRequest
+        });
+        const storage = createGmStorage({
+          modern: typeof GM === "object" ? GM : void 0,
+          legacy: {
+            get: typeof GM_getValue === "function" ? GM_getValue : void 0,
+            set: typeof GM_setValue === "function" ? GM_setValue : void 0,
+            remove: typeof GM_deleteValue === "function" ? GM_deleteValue : void 0,
+            keys: typeof GM_listValues === "function" ? GM_listValues : void 0
+          }
+        });
+        const outbox = storage ? createOutbox({
+          storage,
+          apiClient,
+          playerId: parseResult.user.playerId,
+          locks: window.navigator.locks
+        }) : void 0;
+        const addStyle = typeof GM_addStyle === "function" ? GM_addStyle : void 0;
+        const ui = installSubmissionUi({
+          document,
+          window,
+          parsedPage: parseResult,
+          apiClient,
+          outbox,
+          clientVersion: CLIENT_VERSION,
+          addStyle,
+          logger,
+          loadSong: playerLinkPage ? createLinkedSongLoader(window) : void 0
+        });
+        if (playerLinkPage) {
+          void installLinkSettings({ document, window, storage, addStyle, onDisable: ui.closeMenu }).then((settings) => {
+            document.addEventListener("contextmenu", (event) => {
+              if (event.defaultPrevented || !settings.isEnabled()) return;
+              const target = resolveLinkTarget(event.target, location.href);
+              if (target) ui.showMenu(event, target);
+              else ui.closeMenu();
+            });
+          }).catch(() => logger.warn("LINK_SETTINGS_INIT_FAILED"));
+          return;
         }
-      });
-      const outbox = storage ? createOutbox({
-        storage,
-        apiClient,
-        playerId: parseResult.user.playerId,
-        locks: window.navigator.locks
-      }) : void 0;
-      const ui = installSubmissionUi({
-        document,
-        window,
-        parsedPage: parseResult,
-        apiClient,
-        outbox,
-        clientVersion: CLIENT_VERSION,
-        addStyle: typeof GM_addStyle === "function" ? GM_addStyle : void 0,
-        logger
-      });
-      if (outbox) startOutboxSync({
-        outbox,
-        window,
-        onError: (error) => logger.debug("OUTBOX_SYNC_FAILED", error?.code ?? "INTERNAL_ERROR")
-      });
-      void apiClient.lookup(parseResult.song.md5).catch((error) => {
-        logger.debug("LOOKUP_PREFETCH_FAILED", error?.code ?? "INTERNAL_ERROR");
-        ui.markLookupUnavailable(error?.code);
-      });
-    } catch (error) {
-      logger.warn("SUBMISSION_INIT_FAILED", error?.code ?? "INTERNAL_ERROR");
-      showSubmissionUnavailable(document, location.href, error?.code ?? "INTERNAL_ERROR");
+        if (outbox) startOutboxSync({
+          outbox,
+          window,
+          onError: (error) => logger.debug("OUTBOX_SYNC_FAILED", error?.code ?? "INTERNAL_ERROR")
+        });
+        void apiClient.lookup(parseResult.song.md5).catch((error) => {
+          logger.debug("LOOKUP_PREFETCH_FAILED", error?.code ?? "INTERNAL_ERROR");
+          ui.markLookupUnavailable(error?.code);
+        });
+      } catch (error) {
+        logger.warn("SUBMISSION_INIT_FAILED", error?.code ?? "INTERNAL_ERROR");
+        showSubmissionUnavailable(document, location.href, error?.code ?? "INTERNAL_ERROR");
+      }
     }
   }
 })();

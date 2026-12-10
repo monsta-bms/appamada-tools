@@ -17,7 +17,7 @@ export const MD5_INFO_PATTERN =
 
 const MD5_PATTERN = /^[0-9a-f]{32}$/i;
 const PLAYER_ID_PATTERN = /^\d{1,20}$/;
-const SONG_HOSTNAMES = new Set(["bms-ir.org", "www.bms-ir.org"]);
+const BMSIR_HOSTNAMES = new Set(["bms-ir.org", "www.bms-ir.org"]);
 const SONG_LAYOUTS = Object.freeze([
   Object.freeze({ name: "current", containerSelector: "#box > main#main-content" }),
   Object.freeze({ name: "legacy", containerSelector: "#box" }),
@@ -204,12 +204,13 @@ export function collectDomDiagnostics(document, pageUrl) {
   });
 }
 
-export function parseSong(document, pageUrl) {
+export function parseBmsirSongUrl(pageUrl) {
   const page = parseUrl(pageUrl);
   if (
     !page ||
     page.protocol !== "https:" ||
-    !SONG_HOSTNAMES.has(page.hostname) ||
+    !BMSIR_HOSTNAMES.has(page.hostname) ||
+    page.username || page.password || page.port ||
     page.pathname !== "/new/song"
   ) {
     return failure(PARSER_ERRORS.NOT_SONG_PAGE);
@@ -219,6 +220,13 @@ export function parseSong(document, pageUrl) {
   if (urlMd5Values.length !== 1 || !MD5_PATTERN.test(urlMd5Values[0])) {
     return failure(PARSER_ERRORS.MD5_INVALID);
   }
+
+  return { ok: true, md5: urlMd5Values[0].toLowerCase() };
+}
+
+export function parseSong(document, pageUrl) {
+  const target = parseBmsirSongUrl(pageUrl);
+  if (!target.ok) return target;
 
   const resolved = resolveSongElements(document);
   if (!resolved.ok) return resolved;
@@ -241,7 +249,7 @@ export function parseSong(document, pageUrl) {
     return failure(PARSER_ERRORS.ARTIST_TOO_LONG);
   }
 
-  const md5 = urlMd5Values[0].toLowerCase();
+  const { md5 } = target;
   const rankingKey = md5Match[1].toLowerCase();
   const hash = md5Match[2].toLowerCase();
   if (md5 !== rankingKey || md5 !== hash) {
