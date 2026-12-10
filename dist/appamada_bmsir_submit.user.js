@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         不放逸 BMSIR申請
 // @namespace    https://github.com/monsta-bms/appamada-tools
-// @version      0.4.15
+// @version      0.4.16
 // @description  BMSIRから不放逸への譜面申請を補助します
 // @match        https://bms-ir.org/new/song*
 // @match        https://www.bms-ir.org/new/song*
@@ -2152,7 +2152,7 @@
       body.append(label);
       checkboxes.set(key, checkbox);
     }
-    const help = make(document2, "p", "help", "Shift＋右クリックで通常のメニュー。");
+    const help = make(document2, "p", "help", "Shift＋右クリックで通常メニュー");
     const notice = make(document2, "p", "help");
     notice.setAttribute("role", "status");
     function warn() {
@@ -2274,7 +2274,7 @@
   }
 
   // src/submission-main.js
-  var CLIENT_VERSION = "0.4.15";
+  var CLIENT_VERSION = "0.4.16";
   var DEBUG = false;
   var logger = createLogger({ debug: DEBUG });
   var playerLinkPage = isPlayerLinkPage(location.href);

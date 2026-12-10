@@ -76,7 +76,7 @@ export async function installLinkSettings({ document, window, storage, addStyle,
     body.append(label);
     checkboxes.set(key, checkbox);
   }
-  const help = make(document, "p", "help", "Shift＋右クリックで通常のメニュー。");
+  const help = make(document, "p", "help", "Shift＋右クリックで通常メニュー");
   const notice = make(document, "p", "help");
   notice.setAttribute("role", "status");
   function warn() { notice.textContent = "設定はこのページでのみ保持されます。"; }

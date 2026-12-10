@@ -244,7 +244,7 @@ function configuredApiUrl(source) {
 function assertReleaseMetadata(source, apiUrl) {
   assert.equal(source.startsWith("// ==UserScript=="), true);
   assert.match(source, /^\/\/ @name\s+不放逸 BMSIR申請$/m);
-  assert.equal(source.match(/^\/\/ @version\s+(.+)$/m)?.[1], "0.4.15");
+  assert.equal(source.match(/^\/\/ @version\s+(.+)$/m)?.[1], "0.4.16");
   assert.doesNotMatch(source, /採用されると管理者の○反映時にkkj/);
   assert.match(source, /^\/\/ @run-at\s+document-idle$/m);
   assert.match(source, /^\/\/ @noframes$/m);
@@ -402,6 +402,7 @@ test("one window shares position and visibility across pages, but its two toggle
     };
     assert.equal(document.querySelectorAll(".appamada-link-settings").length, 1);
     assert.equal(panel.querySelectorAll('input[type="checkbox"]').length, 2);
+    assert.equal(panel.querySelector(".appamada-link-settings-help").textContent, "Shift＋右クリックで通常メニュー");
     return { window, document, panel, calls, rightClick,
       song: panel.querySelector('[name="songEnabled"]'), links: panel.querySelector('[name="linksEnabled"]') };
   }
@@ -563,7 +564,7 @@ test("local candidate saves offline in GM storage and resends after page reopen 
     await until(() => first.window.document.querySelector(".appamada-submit").textContent.includes("保存済み"));
     assert.equal(posted.length, 0);
     const saved = [...values.entries()].find(([key]) => key.includes("entry."))[1];
-    assert.equal(saved.payload.client_version, "0.4.15");
+    assert.equal(saved.payload.client_version, "0.4.16");
     assert.equal(saved.payload.bmsir_user_name, "FixtureUser");
     assert.equal(saved.payload.bmsir_player_id, "123456");
     first.window.dispatchEvent(new first.window.Event("pagehide"));
