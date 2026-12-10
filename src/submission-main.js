@@ -51,10 +51,10 @@ function initialize() {
         addStyle,
         logger,
         loadSong: playerLinkPage ? createLinkedSongLoader(window) : undefined,
-        canOpenSongMenu: () => localSettings?.isEnabled() === true,
+        canOpenSongMenu: () => localSettings?.isEnabled("songEnabled") === true,
       });
       const settingsReady = installLinkSettings({ document, window, storage, addStyle,
-        onDisable: ui.closeMenu })
+        onDisable: (key) => { if (key === (playerLinkPage ? "linksEnabled" : "songEnabled")) ui.closeMenu(); } })
         .then((settings) => { localSettings = settings; })
         .catch(() => {
           // Keep native menus available if the shared setting could not be initialized.
@@ -62,7 +62,7 @@ function initialize() {
         });
       if (playerLinkPage) {
         document.addEventListener("contextmenu", (event) => {
-          if (event.defaultPrevented || !localSettings?.isEnabled()) return;
+          if (event.defaultPrevented || !localSettings?.isEnabled("linksEnabled")) return;
           const target = resolveLinkTarget(event.target, location.href);
           if (target) ui.showMenu(event, target);
           else ui.closeMenu();
@@ -75,7 +75,7 @@ function initialize() {
       // Apps Scriptの起動・redirect待ちをユーザー操作より先に済ませる。
       // openWorkflow側の同一MD5 lookupはin-flight共有またはcache hitになる。
       void settingsReady.then(async () => {
-        if (!localSettings?.isEnabled()) return;
+        if (!localSettings?.isEnabled("songEnabled")) return;
         try { await apiClient.lookup(parseResult.song.md5); }
         catch (error) {
           logger.debug("LOOKUP_PREFETCH_FAILED", error?.code ?? "INTERNAL_ERROR");

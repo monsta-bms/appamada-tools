@@ -155,14 +155,17 @@ test("shared settings preserve an explicit opt-out and the original list positio
   const storage = { get: async key => values.get(key), set: async (key, value) => { values.set(key, value); } };
   const state = await installLinkSettings({ document: window.document, window, storage, onDisable() {} });
   const panel = window.document.querySelector(".appamada-link-settings");
-  assert.equal(state.isEnabled(), false);
+  assert.equal(state.isEnabled("songEnabled"), false);
+  assert.equal(state.isEnabled("linksEnabled"), true);
   assert.equal(panel.hidden, false);
   assert.equal(panel.style.left, "190px");
   assert.equal(panel.style.top, "80px");
   assert.equal(values.size, 2, "opening the panel does not rewrite either setting");
-  panel.querySelector("input").click();
+  panel.querySelector('[name="linksEnabled"]').click();
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(values.get("appamada.context-menu-settings.v1"), { ...links, enabled: true });
+  assert.deepEqual(values.get("appamada.context-menu-settings.v1"), {
+    songEnabled: false, linksEnabled: false, hidden: false, position: links.position,
+  });
   assert.deepEqual(values.get("appamada.player-link-settings.v1"), links);
   assert.deepEqual(values.get("appamada.song-page-settings.v1"), song);
 });
@@ -179,7 +182,7 @@ test("settings title bar drag, clamp, ×, reopen and reload preserve the selecte
     const panel = document.querySelector(".appamada-link-settings");
     return { window, panel, state, launcher: document.querySelector(".appamada-link-settings-launcher"),
       bar: panel.querySelector(".appamada-link-settings-bar"), close: panel.querySelector("button"),
-      checkbox: panel.querySelector("input") };
+      checkbox: panel.querySelector('[name="linksEnabled"]') };
   };
   const { window, panel, state, launcher, bar, close, checkbox } = await open();
   panel.getBoundingClientRect = () => ({ left: 750, top: 150, width: 240, height: 115 });
@@ -188,9 +191,11 @@ test("settings title bar drag, clamp, ×, reopen and reload preserve the selecte
     Object.defineProperty(event, "pointerId", { value: 1 });
     node.dispatchEvent(event);
   };
-  assert.equal(state.isEnabled(), false);
+  assert.equal(state.isEnabled("songEnabled"), false);
+  assert.equal(state.isEnabled("linksEnabled"), false);
   checkbox.click();
-  assert.equal(state.isEnabled(), true);
+  assert.equal(state.isEnabled("linksEnabled"), true);
+  assert.equal(state.isEnabled("songEnabled"), false);
   pointer(close, "pointerdown", 920, 165);
   pointer(window, "pointermove", 605, 95);
   assert.equal(panel.style.left, "", "× is not a drag handle");
@@ -207,15 +212,15 @@ test("settings title bar drag, clamp, ×, reopen and reload preserve the selecte
   close.click();
   assert.equal(panel.hidden, true);
   assert.equal(launcher.hidden, false);
-  assert.equal(state.isEnabled(), true, "hiding the settings must not disable the feature");
+  assert.equal(state.isEnabled("linksEnabled"), true, "hiding the settings must not disable the feature");
   await new Promise(resolve => setImmediate(resolve));
   const reloaded = await open();
   assert.equal(reloaded.panel.hidden, true);
-  assert.equal(reloaded.state.isEnabled(), true);
+  assert.equal(reloaded.state.isEnabled("linksEnabled"), true);
   reloaded.launcher.click();
   assert.equal(reloaded.panel.hidden, false);
   assert.equal(reloaded.panel.style.top, "4px");
   reloaded.checkbox.click();
-  assert.equal(reloaded.state.isEnabled(), false);
+  assert.equal(reloaded.state.isEnabled("linksEnabled"), false);
   assert.equal(disabled, 1);
 });

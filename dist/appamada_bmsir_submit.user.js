@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         不放逸 BMSIR申請
 // @namespace    https://github.com/monsta-bms/appamada-tools
-// @version      0.4.14
+// @version      0.4.15
 // @description  BMSIRから不放逸への譜面申請を補助します
 // @match        https://bms-ir.org/new/song*
 // @match        https://www.bms-ir.org/new/song*
@@ -2103,14 +2103,21 @@
     return Number.isFinite(value?.x) && Number.isFinite(value?.y) ? { x: value.x, y: value.y } : null;
   }
   function readState(stored) {
-    return { enabled: stored?.enabled === true, hidden: stored?.hidden === true, position: readPosition(stored?.position) };
+    return {
+      // 0.4.14's shared toggle applied to both pages. Use it for both until split.
+      songEnabled: typeof stored?.songEnabled === "boolean" ? stored.songEnabled : stored?.enabled === true,
+      linksEnabled: typeof stored?.linksEnabled === "boolean" ? stored.linksEnabled : stored?.enabled === true,
+      hidden: stored?.hidden === true,
+      position: readPosition(stored?.position)
+    };
   }
   async function readSettings(storage) {
     const stored = await storage?.get(SETTINGS_KEY);
     if (!storage || stored !== void 0) return readState(stored);
     const [links, song] = await Promise.all([storage.get(LEGACY_LINK_KEY), storage.get(LEGACY_SONG_KEY)]);
     return {
-      enabled: links?.enabled !== false && song?.enabled !== false && (links?.enabled === true || song?.enabled === true),
+      songEnabled: song?.enabled === true,
+      linksEnabled: links?.enabled === true,
       hidden: (links?.hidden ?? song?.hidden) === true,
       position: readPosition(links?.position) ?? readPosition(song?.position)
     };
@@ -2132,19 +2139,27 @@
     hide.type = "button";
     hide.setAttribute("aria-label", "設定を非表示");
     const body = make(document2, "div", "body");
-    const label = document2.createElement("label");
-    const checkbox = document2.createElement("input");
-    checkbox.type = "checkbox";
-    checkbox.checked = state.enabled;
-    label.append(checkbox, "右クリックで不放逸に申請");
-    const help = make(document2, "p", "help", "譜面ページ・曲リンク一覧で共通。Shift＋右クリックで通常のメニュー。");
+    const checkboxes = /* @__PURE__ */ new Map();
+    for (const [key, text] of [
+      ["songEnabled", "譜面個別ページで申請"],
+      ["linksEnabled", "譜面リンク一覧で申請"]
+    ]) {
+      const label = document2.createElement("label");
+      const checkbox = document2.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.name = key;
+      label.append(checkbox, text);
+      body.append(label);
+      checkboxes.set(key, checkbox);
+    }
+    const help = make(document2, "p", "help", "Shift＋右クリックで通常のメニュー。");
     const notice = make(document2, "p", "help");
     notice.setAttribute("role", "status");
     function warn() {
       notice.textContent = "設定はこのページでのみ保持されます。";
     }
     if (!storage || savingFailed) warn();
-    body.append(label, help, notice);
+    body.append(help, notice);
     bar.append(title, hide);
     panel.append(bar, body);
     const launcher = make(document2, "button", "launcher", "不放逸");
@@ -2181,8 +2196,8 @@
     function render() {
       panel.hidden = state.hidden;
       launcher.hidden = !state.hidden;
-      checkbox.checked = state.enabled;
-      launcher.setAttribute("aria-label", `不放逸の設定を表示（右クリック申請：${state.enabled ? "オン" : "オフ"}）`);
+      for (const [key, checkbox] of checkboxes) checkbox.checked = state[key];
+      launcher.setAttribute("aria-label", "不放逸の右クリック設定を表示");
       place(state.hidden ? launcher : panel, state.position);
     }
     let drag;
@@ -2219,7 +2234,9 @@
         await pending;
         const latest = await readSettings(storage);
         if (current !== revision || drag || Object.keys(dirty).length) return;
-        if (state.enabled && !latest.enabled) onDisable();
+        for (const key of checkboxes.keys()) {
+          if (state[key] && !latest[key]) onDisable(key);
+        }
         state = latest;
         render();
       } catch {
@@ -2234,7 +2251,7 @@
       finishDrag();
       state.hidden = hidden;
       render();
-      (hidden ? launcher : checkbox).focus();
+      (hidden ? launcher : checkboxes.get("songEnabled")).focus();
       save({ hidden });
     }
     hide.addEventListener("click", () => setHidden(true));
@@ -2244,18 +2261,20 @@
       event.stopPropagation();
       setHidden(true);
     });
-    checkbox.addEventListener("change", () => {
-      state.enabled = checkbox.checked;
-      if (!state.enabled) onDisable();
-      render();
-      save({ enabled: state.enabled });
-    });
+    for (const [key, checkbox] of checkboxes) {
+      checkbox.addEventListener("change", () => {
+        state[key] = checkbox.checked;
+        if (!state[key]) onDisable(key);
+        render();
+        save({ [key]: state[key] });
+      });
+    }
     render();
-    return Object.freeze({ isEnabled: () => state.enabled });
+    return Object.freeze({ isEnabled: (key) => checkboxes.has(key) && state[key] });
   }
 
   // src/submission-main.js
-  var CLIENT_VERSION = "0.4.14";
+  var CLIENT_VERSION = "0.4.15";
   var DEBUG = false;
   var logger = createLogger({ debug: DEBUG });
   var playerLinkPage = isPlayerLinkPage(location.href);
@@ -2303,14 +2322,16 @@
           addStyle,
           logger,
           loadSong: playerLinkPage ? createLinkedSongLoader(window) : void 0,
-          canOpenSongMenu: () => localSettings?.isEnabled() === true
+          canOpenSongMenu: () => localSettings?.isEnabled("songEnabled") === true
         });
         const settingsReady = installLinkSettings({
           document,
           window,
           storage,
           addStyle,
-          onDisable: ui.closeMenu
+          onDisable: (key) => {
+            if (key === (playerLinkPage ? "linksEnabled" : "songEnabled")) ui.closeMenu();
+          }
         }).then((settings) => {
           localSettings = settings;
         }).catch(() => {
@@ -2318,7 +2339,7 @@
         });
         if (playerLinkPage) {
           document.addEventListener("contextmenu", (event) => {
-            if (event.defaultPrevented || !localSettings?.isEnabled()) return;
+            if (event.defaultPrevented || !localSettings?.isEnabled("linksEnabled")) return;
             const target = resolveLinkTarget(event.target, location.href);
             if (target) ui.showMenu(event, target);
             else ui.closeMenu();
@@ -2331,7 +2352,7 @@
           onError: (error) => logger.debug("OUTBOX_SYNC_FAILED", error?.code ?? "INTERNAL_ERROR")
         });
         void settingsReady.then(async () => {
-          if (!localSettings?.isEnabled()) return;
+          if (!localSettings?.isEnabled("songEnabled")) return;
           try {
             await apiClient.lookup(parseResult.song.md5);
           } catch (error) {

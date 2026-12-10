@@ -79,7 +79,7 @@ async function linkedPage(t, { history = false, loggedIn = true, loadChart, resp
   await tick();
   return { doc, url, originalMd5, gets, posts, chartReads, storage, rightClick, tick,
     select: action => doc.querySelector(`.appamada-menu [data-action="${action}"]`).click(),
-    enable: () => doc.querySelector(".appamada-link-settings input").click(),
+    enable: () => doc.querySelector('.appamada-link-settings input[name="linksEnabled"]').click(),
     primary: doc.querySelector(".linked-title b"),
     secondary: doc.querySelector("tr:nth-child(2) a") };
 }
@@ -244,7 +244,7 @@ function configuredApiUrl(source) {
 function assertReleaseMetadata(source, apiUrl) {
   assert.equal(source.startsWith("// ==UserScript=="), true);
   assert.match(source, /^\/\/ @name\s+不放逸 BMSIR申請$/m);
-  assert.equal(source.match(/^\/\/ @version\s+(.+)$/m)?.[1], "0.4.14");
+  assert.equal(source.match(/^\/\/ @version\s+(.+)$/m)?.[1], "0.4.15");
   assert.doesNotMatch(source, /採用されると管理者の○反映時にkkj/);
   assert.match(source, /^\/\/ @run-at\s+document-idle$/m);
   assert.match(source, /^\/\/ @noframes$/m);
@@ -361,19 +361,19 @@ test("local candidate initializes old and new logged-in DOM with one lookup pref
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(requests, 1);
     assert.equal(styles, 2);
-    assert.equal(dom.window.document.querySelector(".appamada-link-settings input").checked, true);
+    assert.equal(dom.window.document.querySelector('.appamada-link-settings input[name="songEnabled"]').checked, true);
     assert.deepEqual(consoleErrors, []);
     dom.window.close();
   }
 });
 
-test("song and history pages share enablement, window position and visibility", async (t) => {
+test("one window shares position and visibility across pages, but its two toggles are independent", async (t) => {
   const [source, html] = await Promise.all([
     readFile(builtDistUrl, "utf8"),
     readFile(new URL("logged-in-song-account-menu.html", fixtureUrl), "utf8"),
   ]);
-  const legacy = { enabled: true, hidden: false, position: { x: 410, y: 140 } };
-  const values = new Map([["appamada.player-link-settings.v1", legacy]]);
+  const previous = { enabled: true, hidden: false, position: { x: 410, y: 140 } };
+  const values = new Map([[settingsKey, previous]]);
   const tick = () => new Promise(resolve => setImmediate(resolve));
   async function open(history = false) {
     const url = history ? "https://bms-ir.org/new/player/history?id=222222" : pageUrl;
@@ -400,16 +400,19 @@ test("song and history pages share enablement, window position and visibility", 
       document.querySelector(`main > ${tag}`).dispatchEvent(event);
       return event.defaultPrevented;
     };
-    return { window, document, panel, calls, rightClick, checkbox: panel.querySelector("input") };
+    assert.equal(document.querySelectorAll(".appamada-link-settings").length, 1);
+    assert.equal(panel.querySelectorAll('input[type="checkbox"]').length, 2);
+    return { window, document, panel, calls, rightClick,
+      song: panel.querySelector('[name="songEnabled"]'), links: panel.querySelector('[name="linksEnabled"]') };
   }
   const first = await open();
   assert.equal(first.panel.hidden, false);
   assert.equal(first.panel.style.left, "410px");
   assert.equal(first.panel.style.top, "140px");
-  assert.equal(first.checkbox.checked, true);
+  assert.deepEqual([first.song.checked, first.links.checked], [true, true], "0.4.14 enablement seeds both toggles");
   assert.equal(first.rightClick("h1"), true);
   assert.ok(first.document.querySelector(".appamada-menu"));
-  first.checkbox.click();
+  first.song.click();
   assert.equal(first.document.querySelector(".appamada-menu"), null);
   assert.equal(first.rightClick("h1"), false);
   assert.equal(first.rightClick("h2"), false);
@@ -420,8 +423,8 @@ test("song and history pages share enablement, window position and visibility", 
 
   const second = await open(true);
   assert.equal(second.panel.hidden, true);
-  assert.equal(second.checkbox.checked, false);
-  assert.equal(second.rightClick("a"), false);
+  assert.deepEqual([second.song.checked, second.links.checked], [false, true]);
+  assert.equal(second.rightClick("a"), true);
   assert.deepEqual(second.calls, [], "do not prefetch when the feature is already off");
   second.document.querySelector(".appamada-link-settings-launcher").click();
   assert.equal(second.panel.hidden, false);
@@ -436,15 +439,17 @@ test("song and history pages share enablement, window position and visibility", 
   pointer(second.panel.querySelector(".appamada-link-settings-bar"), "pointerdown", 420, 150);
   pointer(second.window, "pointermove", 310, 98);
   pointer(second.window, "pointerup", 310, 98);
-  second.checkbox.click();
+  second.song.click();
   assert.equal(second.rightClick("a", true), false);
   assert.equal(second.rightClick("a"), true);
+  second.links.click();
+  assert.equal(second.rightClick("a"), false);
   await tick();
   assert.deepEqual(second.calls, []);
   first.window.dispatchEvent(new first.window.Event("focus"));
   await tick();
   assert.equal(first.panel.hidden, false);
-  assert.equal(first.checkbox.checked, true);
+  assert.deepEqual([first.song.checked, first.links.checked], [true, false]);
   assert.equal(first.panel.style.left, "300px");
   assert.equal(first.panel.style.top, "88px");
   assert.equal(first.rightClick("h2", true), false);
@@ -453,8 +458,7 @@ test("song and history pages share enablement, window position and visibility", 
   await tick();
   assert.match(first.document.querySelector(".appamada-modal").textContent, /新規譜面申請/);
   assert.deepEqual(first.calls, ["GET"]);
-  assert.deepEqual(values.get(settingsKey), { enabled: true, hidden: false, position: { x: 300, y: 88 } });
-  assert.deepEqual(values.get("appamada.player-link-settings.v1"), legacy);
+  assert.deepEqual(values.get(settingsKey), { songEnabled: true, linksEnabled: false, hidden: false, position: { x: 300, y: 88 } });
 });
 
 test("local candidate explains login requirement without installing submission controls or making requests", async () => {
@@ -559,7 +563,7 @@ test("local candidate saves offline in GM storage and resends after page reopen 
     await until(() => first.window.document.querySelector(".appamada-submit").textContent.includes("保存済み"));
     assert.equal(posted.length, 0);
     const saved = [...values.entries()].find(([key]) => key.includes("entry."))[1];
-    assert.equal(saved.payload.client_version, "0.4.14");
+    assert.equal(saved.payload.client_version, "0.4.15");
     assert.equal(saved.payload.bmsir_user_name, "FixtureUser");
     assert.equal(saved.payload.bmsir_player_id, "123456");
     first.window.dispatchEvent(new first.window.Event("pagehide"));

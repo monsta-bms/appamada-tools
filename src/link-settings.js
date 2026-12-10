@@ -28,18 +28,23 @@ function readPosition(value) {
 }
 
 function readState(stored) {
-  return { enabled: stored?.enabled === true, hidden: stored?.hidden === true, position: readPosition(stored?.position) };
+  return {
+    // 0.4.14's shared toggle applied to both pages. Use it for both until split.
+    songEnabled: typeof stored?.songEnabled === "boolean" ? stored.songEnabled : stored?.enabled === true,
+    linksEnabled: typeof stored?.linksEnabled === "boolean" ? stored.linksEnabled : stored?.enabled === true,
+    hidden: stored?.hidden === true,
+    position: readPosition(stored?.position),
+  };
 }
 
 async function readSettings(storage) {
   const stored = await storage?.get(SETTINGS_KEY);
   if (!storage || stored !== undefined) return readState(stored);
   const [links, song] = await Promise.all([storage.get(LEGACY_LINK_KEY), storage.get(LEGACY_SONG_KEY)]);
-  // Preserve opt-outs when the old settings disagree. Prefer the position and
-  // visibility of the original draggable list panel, falling back to the song panel.
+  // Older split settings are already scoped correctly. Keep one window position.
   return {
-    enabled: links?.enabled !== false && song?.enabled !== false &&
-      (links?.enabled === true || song?.enabled === true),
+    songEnabled: song?.enabled === true,
+    linksEnabled: links?.enabled === true,
     hidden: (links?.hidden ?? song?.hidden) === true,
     position: readPosition(links?.position) ?? readPosition(song?.position),
   };
@@ -58,17 +63,25 @@ export async function installLinkSettings({ document, window, storage, addStyle,
   hide.type = "button";
   hide.setAttribute("aria-label", "設定を非表示");
   const body = make(document, "div", "body");
-  const label = document.createElement("label");
-  const checkbox = document.createElement("input");
-  checkbox.type = "checkbox";
-  checkbox.checked = state.enabled;
-  label.append(checkbox, "右クリックで不放逸に申請");
-  const help = make(document, "p", "help", "譜面ページ・曲リンク一覧で共通。Shift＋右クリックで通常のメニュー。");
+  const checkboxes = new Map();
+  for (const [key, text] of [
+    ["songEnabled", "譜面個別ページで申請"],
+    ["linksEnabled", "譜面リンク一覧で申請"],
+  ]) {
+    const label = document.createElement("label");
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.name = key;
+    label.append(checkbox, text);
+    body.append(label);
+    checkboxes.set(key, checkbox);
+  }
+  const help = make(document, "p", "help", "Shift＋右クリックで通常のメニュー。");
   const notice = make(document, "p", "help");
   notice.setAttribute("role", "status");
   function warn() { notice.textContent = "設定はこのページでのみ保持されます。"; }
   if (!storage || savingFailed) warn();
-  body.append(label, help, notice);
+  body.append(help, notice);
   bar.append(title, hide);
   panel.append(bar, body);
 
@@ -109,8 +122,8 @@ export async function installLinkSettings({ document, window, storage, addStyle,
   function render() {
     panel.hidden = state.hidden;
     launcher.hidden = !state.hidden;
-    checkbox.checked = state.enabled;
-    launcher.setAttribute("aria-label", `不放逸の設定を表示（右クリック申請：${state.enabled ? "オン" : "オフ"}）`);
+    for (const [key, checkbox] of checkboxes) checkbox.checked = state[key];
+    launcher.setAttribute("aria-label", "不放逸の右クリック設定を表示");
     place(state.hidden ? launcher : panel, state.position);
   }
 
@@ -148,7 +161,9 @@ export async function installLinkSettings({ document, window, storage, addStyle,
       await pending;
       const latest = await readSettings(storage);
       if (current !== revision || drag || Object.keys(dirty).length) return;
-      if (state.enabled && !latest.enabled) onDisable();
+      for (const key of checkboxes.keys()) {
+        if (state[key] && !latest[key]) onDisable(key);
+      }
       state = latest;
       render();
     } catch { warn(); }
@@ -160,7 +175,7 @@ export async function installLinkSettings({ document, window, storage, addStyle,
     finishDrag();
     state.hidden = hidden;
     render();
-    (hidden ? launcher : checkbox).focus();
+    (hidden ? launcher : checkboxes.get("songEnabled")).focus();
     save({ hidden });
   }
   hide.addEventListener("click", () => setHidden(true));
@@ -170,12 +185,14 @@ export async function installLinkSettings({ document, window, storage, addStyle,
     event.stopPropagation();
     setHidden(true);
   });
-  checkbox.addEventListener("change", () => {
-    state.enabled = checkbox.checked;
-    if (!state.enabled) onDisable();
-    render();
-    save({ enabled: state.enabled });
-  });
+  for (const [key, checkbox] of checkboxes) {
+    checkbox.addEventListener("change", () => {
+      state[key] = checkbox.checked;
+      if (!state[key]) onDisable(key);
+      render();
+      save({ [key]: state[key] });
+    });
+  }
   render();
-  return Object.freeze({ isEnabled: () => state.enabled });
+  return Object.freeze({ isEnabled: (key) => checkboxes.has(key) && state[key] });
 }
