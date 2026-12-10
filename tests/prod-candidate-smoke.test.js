@@ -26,6 +26,7 @@ test("production candidate uses release metadata without public update URLs", as
   dom.window.GM_xmlhttpRequest = () => { requests += 1; };
   dom.window.GM_addStyle = () => {};
   assert.doesNotThrow(() => dom.window.eval(source));
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(requests, 1);
   assert.deepEqual(errors, []);
   dom.window.close();

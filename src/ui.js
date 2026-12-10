@@ -177,6 +177,7 @@ export function installSubmissionUi({
   addStyle,
   logger,
   loadSong,
+  canOpenSongMenu = () => true,
 }) {
   const resolvedSongElements = loadSong ? null : resolveSongElements(document);
   if (resolvedSongElements && !resolvedSongElements.ok) {
@@ -816,8 +817,12 @@ export function installSubmissionUi({
     }
   }
 
-  titleElement?.addEventListener("contextmenu", showMenu);
-  artistElement?.addEventListener("contextmenu", showMenu);
+  function onSongContextMenu(event) {
+    if (canOpenSongMenu()) showMenu(event);
+  }
+
+  titleElement?.addEventListener("contextmenu", onSongContextMenu);
+  artistElement?.addEventListener("contextmenu", onSongContextMenu);
   document.addEventListener("click", onDocumentClick);
   document.addEventListener("keydown", onKeyDown);
   window.addEventListener("scroll", closeMenu, true);
@@ -832,8 +837,8 @@ export function installSubmissionUi({
       closeMenu();
       closeModal();
       unsubscribe?.();
-      titleElement?.removeEventListener("contextmenu", showMenu);
-      artistElement?.removeEventListener("contextmenu", showMenu);
+      titleElement?.removeEventListener("contextmenu", onSongContextMenu);
+      artistElement?.removeEventListener("contextmenu", onSongContextMenu);
       document.removeEventListener("click", onDocumentClick);
       document.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("scroll", closeMenu, true);

@@ -1,4 +1,5 @@
 const SETTINGS_KEY = "appamada.player-link-settings.v1";
+const SONG_SETTINGS_KEY = "appamada.song-page-settings.v1";
 const STYLE = `
 .appamada-link-settings,.appamada-link-settings-launcher{position:fixed;right:12px;top:min(180px,32vh);z-index:11990;box-sizing:border-box;color:#222;background:#fff;border:1px solid #777;font:13px/1.4 system-ui,"Segoe UI",sans-serif;color-scheme:light}
 .appamada-link-settings{width:min(240px,calc(100vw - 16px));box-shadow:0 3px 14px #0005}
@@ -25,11 +26,13 @@ function readPosition(value) {
   return Number.isFinite(value?.x) && Number.isFinite(value?.y) ? { x: value.x, y: value.y } : null;
 }
 
-export async function installLinkSettings({ document, window, storage, addStyle, onDisable }) {
+export async function installLinkSettings({ document, window, storage, addStyle, onDisable, songPage = false }) {
+  const key = songPage ? SONG_SETTINGS_KEY : SETTINGS_KEY;
+  const scope = songPage ? "譜面個別ページの申請" : "曲リンクの申請";
   let stored;
   let savingFailed = false;
-  try { stored = await storage?.get(SETTINGS_KEY); } catch { savingFailed = true; }
-  const state = { enabled: stored?.enabled === true, hidden: stored?.hidden === true,
+  try { stored = await storage?.get(key); } catch { savingFailed = true; }
+  const state = { enabled: typeof stored?.enabled === "boolean" ? stored.enabled : songPage, hidden: stored?.hidden === true,
     position: readPosition(stored?.position) };
   const panel = make(document, "section");
   panel.setAttribute("aria-label", "不放逸 右クリック設定");
@@ -43,7 +46,7 @@ export async function installLinkSettings({ document, window, storage, addStyle,
   const checkbox = document.createElement("input");
   checkbox.type = "checkbox";
   checkbox.checked = state.enabled;
-  label.append(checkbox, "曲リンクの右クリックで申請");
+  label.append(checkbox, songPage ? "曲名・artistの右クリックで申請" : "曲リンクの右クリックで申請");
   const help = make(document, "p", "help", "Shift＋右クリックで通常のメニュー。");
   const notice = make(document, "p", "help");
   notice.setAttribute("role", "status");
@@ -67,7 +70,7 @@ export async function installLinkSettings({ document, window, storage, addStyle,
   function save() {
     if (!storage) return;
     const snapshot = { ...state };
-    pending = pending.then(() => storage.set(SETTINGS_KEY, snapshot)).catch(warn);
+    pending = pending.then(() => storage.set(key, snapshot)).catch(warn);
   }
 
   function place(node, position) {
@@ -82,7 +85,7 @@ export async function installLinkSettings({ document, window, storage, addStyle,
   function render() {
     panel.hidden = state.hidden;
     launcher.hidden = !state.hidden;
-    launcher.setAttribute("aria-label", `不放逸の設定を表示（曲リンクの申請：${state.enabled ? "オン" : "オフ"}）`);
+    launcher.setAttribute("aria-label", `不放逸の設定を表示（${scope}：${state.enabled ? "オン" : "オフ"}）`);
     place(state.hidden ? launcher : panel, state.position);
   }
 

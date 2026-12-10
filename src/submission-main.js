@@ -40,6 +40,8 @@ function initialize() {
       const outbox = storage ? createOutbox({ storage, apiClient,
         playerId: parseResult.user.playerId, locks: window.navigator.locks }) : undefined;
       const addStyle = typeof GM_addStyle === "function" ? GM_addStyle : undefined;
+      let localSettings;
+      let settingsUnavailable = false;
       const ui = installSubmissionUi({
         document,
         window,
@@ -50,18 +52,23 @@ function initialize() {
         addStyle,
         logger,
         loadSong: playerLinkPage ? createLinkedSongLoader(window) : undefined,
+        canOpenSongMenu: () => localSettings?.isEnabled() ?? settingsUnavailable,
       });
+      const settingsReady = installLinkSettings({ document, window, storage, addStyle,
+        onDisable: ui.closeMenu, songPage: !playerLinkPage })
+        .then((settings) => { localSettings = settings; })
+        .catch(() => {
+          // A broken settings panel must not disable the original song workflow.
+          settingsUnavailable = true;
+          logger.warn("LINK_SETTINGS_INIT_FAILED");
+        });
       if (playerLinkPage) {
-        void installLinkSettings({ document, window, storage, addStyle, onDisable: ui.closeMenu })
-          .then((settings) => {
-            document.addEventListener("contextmenu", (event) => {
-              if (event.defaultPrevented || !settings.isEnabled()) return;
-              const target = resolveLinkTarget(event.target, location.href);
-              if (target) ui.showMenu(event, target);
-              else ui.closeMenu();
-            });
-          })
-          .catch(() => logger.warn("LINK_SETTINGS_INIT_FAILED"));
+        document.addEventListener("contextmenu", (event) => {
+          if (event.defaultPrevented || !localSettings?.isEnabled()) return;
+          const target = resolveLinkTarget(event.target, location.href);
+          if (target) ui.showMenu(event, target);
+          else ui.closeMenu();
+        });
         // Merely opening a history or profile page must not look up or send anything.
         return;
       }
@@ -69,9 +76,13 @@ function initialize() {
         onError: (error) => logger.debug("OUTBOX_SYNC_FAILED", error?.code ?? "INTERNAL_ERROR") });
       // Apps Scriptの起動・redirect待ちをユーザー操作より先に済ませる。
       // openWorkflow側の同一MD5 lookupはin-flight共有またはcache hitになる。
-      void apiClient.lookup(parseResult.song.md5).catch((error) => {
-        logger.debug("LOOKUP_PREFETCH_FAILED", error?.code ?? "INTERNAL_ERROR");
-        ui.markLookupUnavailable(error?.code);
+      void settingsReady.then(async () => {
+        if (!(localSettings?.isEnabled() ?? settingsUnavailable)) return;
+        try { await apiClient.lookup(parseResult.song.md5); }
+        catch (error) {
+          logger.debug("LOOKUP_PREFETCH_FAILED", error?.code ?? "INTERNAL_ERROR");
+          ui.markLookupUnavailable(error?.code);
+        }
       });
     } catch (error) {
       logger.warn("SUBMISSION_INIT_FAILED", error?.code ?? "INTERNAL_ERROR");

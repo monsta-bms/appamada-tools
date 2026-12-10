@@ -31,6 +31,7 @@ test("Phase 2 test bundle has isolated metadata and starts with one lookup prefe
   };
   dom.window.GM_addStyle = () => {};
   assert.doesNotThrow(() => dom.window.eval(source));
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(requests, 1);
   assert.deepEqual(errors, []);
   dom.window.close();

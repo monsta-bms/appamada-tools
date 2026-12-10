@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         不放逸 BMSIR申請
 // @namespace    https://github.com/monsta-bms/appamada-tools
-// @version      0.4.12
+// @version      0.4.13
 // @description  BMSIRから不放逸への譜面申請を補助します
 // @match        https://bms-ir.org/new/song*
 // @match        https://www.bms-ir.org/new/song*
@@ -1340,7 +1340,8 @@
     cryptoObject = window2.crypto,
     addStyle,
     logger: logger2,
-    loadSong
+    loadSong,
+    canOpenSongMenu = () => true
   }) {
     const resolvedSongElements = loadSong ? null : resolveSongElements(document2);
     if (resolvedSongElements && !resolvedSongElements.ok) {
@@ -1958,8 +1959,11 @@
         closeModal();
       }
     }
-    titleElement?.addEventListener("contextmenu", showMenu);
-    artistElement?.addEventListener("contextmenu", showMenu);
+    function onSongContextMenu(event) {
+      if (canOpenSongMenu()) showMenu(event);
+    }
+    titleElement?.addEventListener("contextmenu", onSongContextMenu);
+    artistElement?.addEventListener("contextmenu", onSongContextMenu);
     document2.addEventListener("click", onDocumentClick);
     document2.addEventListener("keydown", onKeyDown);
     window2.addEventListener("scroll", closeMenu, true);
@@ -1973,8 +1977,8 @@
         closeMenu();
         closeModal();
         unsubscribe?.();
-        titleElement?.removeEventListener("contextmenu", showMenu);
-        artistElement?.removeEventListener("contextmenu", showMenu);
+        titleElement?.removeEventListener("contextmenu", onSongContextMenu);
+        artistElement?.removeEventListener("contextmenu", onSongContextMenu);
         document2.removeEventListener("click", onDocumentClick);
         document2.removeEventListener("keydown", onKeyDown);
         window2.removeEventListener("scroll", closeMenu, true);
@@ -2073,6 +2077,7 @@
 
   // src/link-settings.js
   var SETTINGS_KEY = "appamada.player-link-settings.v1";
+  var SONG_SETTINGS_KEY = "appamada.song-page-settings.v1";
   var STYLE2 = `
 .appamada-link-settings,.appamada-link-settings-launcher{position:fixed;right:12px;top:min(180px,32vh);z-index:11990;box-sizing:border-box;color:#222;background:#fff;border:1px solid #777;font:13px/1.4 system-ui,"Segoe UI",sans-serif;color-scheme:light}
 .appamada-link-settings{width:min(240px,calc(100vw - 16px));box-shadow:0 3px 14px #0005}
@@ -2096,16 +2101,18 @@
   function readPosition(value) {
     return Number.isFinite(value?.x) && Number.isFinite(value?.y) ? { x: value.x, y: value.y } : null;
   }
-  async function installLinkSettings({ document: document2, window: window2, storage, addStyle, onDisable }) {
+  async function installLinkSettings({ document: document2, window: window2, storage, addStyle, onDisable, songPage: songPage2 = false }) {
+    const key = songPage2 ? SONG_SETTINGS_KEY : SETTINGS_KEY;
+    const scope = songPage2 ? "譜面個別ページの申請" : "曲リンクの申請";
     let stored;
     let savingFailed = false;
     try {
-      stored = await storage?.get(SETTINGS_KEY);
+      stored = await storage?.get(key);
     } catch {
       savingFailed = true;
     }
     const state = {
-      enabled: stored?.enabled === true,
+      enabled: typeof stored?.enabled === "boolean" ? stored.enabled : songPage2,
       hidden: stored?.hidden === true,
       position: readPosition(stored?.position)
     };
@@ -2121,7 +2128,7 @@
     const checkbox = document2.createElement("input");
     checkbox.type = "checkbox";
     checkbox.checked = state.enabled;
-    label.append(checkbox, "曲リンクの右クリックで申請");
+    label.append(checkbox, songPage2 ? "曲名・artistの右クリックで申請" : "曲リンクの右クリックで申請");
     const help = make(document2, "p", "help", "Shift＋右クリックで通常のメニュー。");
     const notice = make(document2, "p", "help");
     notice.setAttribute("role", "status");
@@ -2145,7 +2152,7 @@
     function save() {
       if (!storage) return;
       const snapshot = { ...state };
-      pending = pending.then(() => storage.set(SETTINGS_KEY, snapshot)).catch(warn);
+      pending = pending.then(() => storage.set(key, snapshot)).catch(warn);
     }
     function place(node, position) {
       if (!position) return null;
@@ -2158,7 +2165,7 @@
     function render() {
       panel.hidden = state.hidden;
       launcher.hidden = !state.hidden;
-      launcher.setAttribute("aria-label", `不放逸の設定を表示（曲リンクの申請：${state.enabled ? "オン" : "オフ"}）`);
+      launcher.setAttribute("aria-label", `不放逸の設定を表示（${scope}：${state.enabled ? "オン" : "オフ"}）`);
       place(state.hidden ? launcher : panel, state.position);
     }
     let drag;
@@ -2213,7 +2220,7 @@
   }
 
   // src/submission-main.js
-  var CLIENT_VERSION = "0.4.12";
+  var CLIENT_VERSION = "0.4.13";
   var DEBUG = false;
   var logger = createLogger({ debug: DEBUG });
   var playerLinkPage = isPlayerLinkPage(location.href);
@@ -2250,6 +2257,8 @@
           locks: window.navigator.locks
         }) : void 0;
         const addStyle = typeof GM_addStyle === "function" ? GM_addStyle : void 0;
+        let localSettings;
+        let settingsUnavailable = false;
         const ui = installSubmissionUi({
           document,
           window,
@@ -2259,17 +2268,29 @@
           clientVersion: CLIENT_VERSION,
           addStyle,
           logger,
-          loadSong: playerLinkPage ? createLinkedSongLoader(window) : void 0
+          loadSong: playerLinkPage ? createLinkedSongLoader(window) : void 0,
+          canOpenSongMenu: () => localSettings?.isEnabled() ?? settingsUnavailable
+        });
+        const settingsReady = installLinkSettings({
+          document,
+          window,
+          storage,
+          addStyle,
+          onDisable: ui.closeMenu,
+          songPage: !playerLinkPage
+        }).then((settings) => {
+          localSettings = settings;
+        }).catch(() => {
+          settingsUnavailable = true;
+          logger.warn("LINK_SETTINGS_INIT_FAILED");
         });
         if (playerLinkPage) {
-          void installLinkSettings({ document, window, storage, addStyle, onDisable: ui.closeMenu }).then((settings) => {
-            document.addEventListener("contextmenu", (event) => {
-              if (event.defaultPrevented || !settings.isEnabled()) return;
-              const target = resolveLinkTarget(event.target, location.href);
-              if (target) ui.showMenu(event, target);
-              else ui.closeMenu();
-            });
-          }).catch(() => logger.warn("LINK_SETTINGS_INIT_FAILED"));
+          document.addEventListener("contextmenu", (event) => {
+            if (event.defaultPrevented || !localSettings?.isEnabled()) return;
+            const target = resolveLinkTarget(event.target, location.href);
+            if (target) ui.showMenu(event, target);
+            else ui.closeMenu();
+          });
           return;
         }
         if (outbox) startOutboxSync({
@@ -2277,9 +2298,14 @@
           window,
           onError: (error) => logger.debug("OUTBOX_SYNC_FAILED", error?.code ?? "INTERNAL_ERROR")
         });
-        void apiClient.lookup(parseResult.song.md5).catch((error) => {
-          logger.debug("LOOKUP_PREFETCH_FAILED", error?.code ?? "INTERNAL_ERROR");
-          ui.markLookupUnavailable(error?.code);
+        void settingsReady.then(async () => {
+          if (!(localSettings?.isEnabled() ?? settingsUnavailable)) return;
+          try {
+            await apiClient.lookup(parseResult.song.md5);
+          } catch (error) {
+            logger.debug("LOOKUP_PREFETCH_FAILED", error?.code ?? "INTERNAL_ERROR");
+            ui.markLookupUnavailable(error?.code);
+          }
         });
       } catch (error) {
         logger.warn("SUBMISSION_INIT_FAILED", error?.code ?? "INTERNAL_ERROR");
