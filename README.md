@@ -1,9 +1,11 @@
 # appamada-tools
 
-BMS難易度表「不放逸」とBMSIRを連携するUserscriptの開発リポジトリです。TampermonkeyとViolentmonkeyで、次のBMSIR譜面ページを対象にします。
+BMS難易度表「不放逸」とBMSIRを連携するUserscriptの開発リポジトリです。TampermonkeyとViolentmonkeyで、BMS-IRの譜面ページと曲リンク一覧を対象にします。
 
-- `https://bms-ir.org/new/song*`
-- `https://www.bms-ir.org/new/song*`
+- 0.4.17: 曲検索、プレイヤーの記録・いいね・ランプ・当日分、難易度表、ランキング、差分の一覧を追加。対象は bms-ir.org と www.bms-ir.org の src/player-links.js に列挙したパスのみ。
+- 「譜面リンク一覧で申請」をオンにして、譜面個別ページへのリンクを右クリックします。表示中の曲を一括取得せず、選んだ譜面だけを照合します。
+- 申請種別を選ぶと、一覧の同じ行にある難易度表タグを見ながら入力できます。判別できた不放逸の難易度は仮表示です。確認が終わっても選択した難易度・コメントは保持されます。タグは送信しません。
+- 項目名の後ろの青い `[?]` で、設定を変えずにその項目の説明を開けます。もう一度押すか、Esc で閉じます。
 
 ## 実装範囲
 

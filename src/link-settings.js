@@ -11,8 +11,14 @@ const STYLE = `
 .appamada-link-settings .appamada-link-settings-hide:hover{background:#a51d2d;color:#fff}
 .appamada-link-settings-launcher{padding:5px 9px;cursor:pointer}
 .appamada-link-settings-body{padding:9px;overflow:auto;max-height:calc(100dvh - 58px)}
+.appamada-link-settings-row{display:flex;align-items:center}
 .appamada-link-settings-body label{display:flex;align-items:center;gap:6px;cursor:pointer}
 .appamada-link-settings-body input{appearance:auto;margin:0;accent-color:#244f91}
+.appamada-link-settings .appamada-link-settings-question{all:unset;display:inline-block;flex:none;padding:0 4px;font:600 11px/18px system-ui,sans-serif;color:#185ab6;cursor:pointer}
+.appamada-link-settings-question:is(:hover,[aria-expanded="true"]){text-decoration:underline}
+.appamada-link-settings-question:focus-visible{outline:2px solid #185ab6}
+.appamada-link-settings-explanation{position:absolute;left:-1px;right:-1px;box-sizing:border-box;padding:7px 9px;overflow:auto;font:12px/1.55 system-ui,sans-serif;color:#222;background:#fff;border:1px solid #aaa;box-shadow:0 2px 6px #0002}
+.appamada-link-settings-explanation[hidden]{display:none!important}
 .appamada-link-settings-help{margin:6px 0 0;color:#444}
 `;
 
@@ -64,16 +70,52 @@ export async function installLinkSettings({ document, window, storage, addStyle,
   hide.setAttribute("aria-label", "設定を非表示");
   const body = make(document, "div", "body");
   const checkboxes = new Map();
-  for (const [key, text] of [
-    ["songEnabled", "譜面個別ページで申請"],
-    ["linksEnabled", "譜面リンク一覧で申請"],
+  const explanation = make(document, "div", "explanation");
+  explanation.id = "appamada-link-settings-explanation";
+  explanation.setAttribute("role", "status");
+  explanation.hidden = true;
+  let activeQuestion;
+  function closeExplanation() {
+    activeQuestion?.setAttribute("aria-expanded", "false");
+    activeQuestion = undefined;
+    explanation.hidden = true;
+  }
+  function positionExplanation() {
+    const { top, bottom } = panel.getBoundingClientRect();
+    const below = window.innerHeight - bottom;
+    const above = below < 90 && top > below;
+    explanation.style.top = above ? "auto" : "calc(100% + 4px)";
+    explanation.style.bottom = above ? "calc(100% + 4px)" : "auto";
+    explanation.style.maxHeight = Math.max(0, (above ? top : below) - 8) + "px";
+  }
+  for (const [key, text, description] of [
+    ["songEnabled", "譜面個別ページで申請", "譜面ページで曲名かアーティスト名を右クリックすると、不放逸の申請メニューが開きます。"],
+    ["linksEnabled", "譜面リンク一覧で申請", "プレイ履歴などの曲名リンクを右クリックすると、譜面ページを開かずに申請できます。"],
   ]) {
+    const row = make(document, "div", "row");
     const label = document.createElement("label");
     const checkbox = document.createElement("input");
     checkbox.type = "checkbox";
     checkbox.name = key;
     label.append(checkbox, text);
-    body.append(label);
+    // A sibling of the label, so asking for help never toggles the setting.
+    const question = make(document, "button", "question", "[?]");
+    question.type = "button";
+    question.setAttribute("aria-label", text + "の説明");
+    question.setAttribute("aria-controls", explanation.id);
+    question.setAttribute("aria-expanded", "false");
+    question.addEventListener("click", () => {
+      const wasOpen = activeQuestion === question;
+      closeExplanation();
+      if (wasOpen) return;
+      activeQuestion = question;
+      question.setAttribute("aria-expanded", "true");
+      explanation.textContent = description;
+      positionExplanation();
+      explanation.hidden = false;
+    });
+    row.append(label, question);
+    body.append(row);
     checkboxes.set(key, checkbox);
   }
   const help = make(document, "p", "help", "Shift＋右クリックで通常メニュー");
@@ -83,7 +125,13 @@ export async function installLinkSettings({ document, window, storage, addStyle,
   if (!storage || savingFailed) warn();
   body.append(help, notice);
   bar.append(title, hide);
-  panel.append(bar, body);
+  panel.append(bar, body, explanation);
+  document.addEventListener("pointerdown", (event) => {
+    if (activeQuestion && !panel.contains(event.target)) closeExplanation();
+  }, true);
+  panel.addEventListener("focusout", (event) => {
+    if (activeQuestion && event.relatedTarget && !panel.contains(event.relatedTarget)) closeExplanation();
+  });
 
   const launcher = make(document, "button", "launcher", "不放逸");
   launcher.type = "button";
@@ -125,6 +173,8 @@ export async function installLinkSettings({ document, window, storage, addStyle,
     for (const [key, checkbox] of checkboxes) checkbox.checked = state[key];
     launcher.setAttribute("aria-label", "不放逸の右クリック設定を表示");
     place(state.hidden ? launcher : panel, state.position);
+    if (state.hidden) closeExplanation();
+    else if (activeQuestion) positionExplanation();
   }
 
   let drag;
@@ -138,6 +188,7 @@ export async function installLinkSettings({ document, window, storage, addStyle,
 
   bar.addEventListener("pointerdown", (event) => {
     if (event.button !== 0 || drag || event.target.closest?.("button")) return;
+    closeExplanation();
     const rect = panel.getBoundingClientRect();
     drag = { id: event.pointerId, x: event.clientX - rect.left, y: event.clientY - rect.top, moved: false };
     bar.setPointerCapture?.(event.pointerId);
@@ -183,10 +234,16 @@ export async function installLinkSettings({ document, window, storage, addStyle,
   panel.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
     event.stopPropagation();
+    if (activeQuestion) {
+      activeQuestion.focus();
+      closeExplanation();
+      return;
+    }
     setHidden(true);
   });
   for (const [key, checkbox] of checkboxes) {
     checkbox.addEventListener("change", () => {
+      closeExplanation();
       state[key] = checkbox.checked;
       if (!state[key]) onDisable(key);
       render();

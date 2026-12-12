@@ -6,6 +6,7 @@ import {
   STEP_LEVELS,
   getEasierLevel,
   getHarderLevel,
+  isAllowedLevel,
   isSpecialLevel,
 } from "./levels.js";
 
@@ -83,6 +84,8 @@ const STYLE = `
 .appamada-close{padding:5px 10px;border:1px solid #888;border-radius:5px;background:#fff;color:#222;opacity:1;-webkit-text-fill-color:#222;cursor:pointer}
 .appamada-modal .appamada-close:disabled{background:#eee;color:#777;-webkit-text-fill-color:#777;cursor:not-allowed}
 .appamada-facts{display:grid;grid-template-columns:max-content 1fr;gap:5px 12px;margin:16px 0}
+.appamada-facts .appamada-tags{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.appamada-tags span{padding:1px 6px;border:1px solid #a0b3ce;background:#edf3fb;color:#193e70;font:13px/1.4 system-ui,sans-serif;overflow-wrap:anywhere}
 .appamada-facts dt{font-weight:700}.appamada-facts dd{margin:0;overflow-wrap:anywhere}
 .appamada-level-grid{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 14px}
 .appamada-level-grid button,.appamada-step button{padding:6px 10px;border:1px solid #777;border-radius:6px;background:#fff;color:#222;cursor:pointer}
@@ -108,7 +111,9 @@ function element(document, tagName, options = {}) {
 }
 
 function addFact(document, list, label, value) {
-  list.append(element(document, "dt", { text: label }), element(document, "dd", { text: value }));
+  const field = element(document, "dd", { text: value });
+  list.append(element(document, "dt", { text: label }), field);
+  return field;
 }
 
 export function createRequestId(cryptoObject) {
@@ -205,8 +210,8 @@ export function installSubmissionUi({
     if (isCommunicationError(code)) lookupUnavailableUntil = Date.now() + 30_000;
   }
 
-  function offlineInfo(shell) {
-    shell.content.append(statusNode(document, OFFLINE_NOTICE), statusNode(document,
+  function offlineInfo(container) {
+    container.append(statusNode(document, OFFLINE_NOTICE), statusNode(document,
       outbox ? (loadSong ? "提案はこのブラウザに保存されます。再送するには、曲ページを開くか「保存した提案」をご利用ください。"
         : "提案はこのブラウザに保存され、通信が回復したら順番に送信されます。")
         : errorMessageFor("OUTBOX_STORAGE_UNAVAILABLE"), outbox ? "info" : "error"));
@@ -365,304 +370,242 @@ export function installSubmissionUi({
     updateDisabled();
   }
 
-  function renderChange(song, chart, offline = false) {
-    const shell = modalShell("不放逸 難易度変更申請");
-    if (offline) offlineInfo(shell);
-    shell.content.append(
-      facts([
-        ["曲名", chart.title],
-        ["artist", chart.artist],
-        ["投稿者", parsedPage.user.name],
-        ["現在難易度", offline ? "取得できません" : chart.current_level],
-      ]),
-    );
+  // The preview is display-only. No payload can be created until the song
+  // has been verified, and the registration check has settled.
+  function applicationForm(type, link) {
+    const isChange = type === "change";
+    const isNew = type === "new";
+    const heading = { change: "難易度変更申請", new: "新規譜面申請", delete: "削除申請" }[type];
+    const shell = modalShell("不放逸 " + heading);
+    const preview = link?.preview;
+    const tentative = isNew ? null : preview?.level ?? null;
+    let song = null;
+    let current = tentative;
+    let selectedLevel = isChange ? tentative : null;
+    let edited = false;
+    let phase = "checking";
+    const info = element(document, "div");
+    const list = element(document, "dl", { className: "appamada-facts" });
+    const title = addFact(document, list, "曲名", preview?.title || "確認中…");
+    const artist = addFact(document, list, "artist", preview?.artist || "確認中…");
+    if (isNew) addFact(document, list, "md5", link?.md5 ?? parsedPage.song.md5);
+    addFact(document, list, "投稿者", parsedPage.user.name);
+    const level = isNew ? null : addFact(document, list, "現在難易度",
+      tentative === null ? "確認中…" : "卍" + tentative + "（仮・確認中）");
+    if (preview?.tags.length) {
+      const tags = addFact(document, list, "難易度表", "");
+      tags.className = "appamada-tags";
+      for (const text of preview.tags) tags.append(element(document, "span", { text }));
+    }
+    if (link) info.append(statusNode(document, "譜面と登録状況を確認中です。先に入力できます。"));
+    shell.content.append(info, list);
 
-    let selectedLevel = offline ? null : chart.current_level;
-    const step = element(document, "div", { className: "appamada-step" });
-    const harder = element(document, "button", { text: "難しく ↑", type: "button" });
-    const selected = element(document, "span", { className: "appamada-selected" });
-    const easier = element(document, "button", { text: "易しく ↓", type: "button" });
-    if (offline) {
-      for (const button of [harder, easier]) {
-        button.title = "現在難易度を取得できないため選択できません。下のレベルから直接選んでください。";
-        button.setAttribute("aria-label", `${button.textContent}（現在難易度を取得できないため選択できません）`);
+    const buttons = [];
+    let harder, easier, selected, normalHeading, normalGrid;
+    function grid(levels) {
+      const group = element(document, "div", { className: "appamada-level-grid" });
+      for (const value of levels) {
+        const button = levelButton(value, selectLevel);
+        buttons.push(button);
+        group.append(button);
       }
+      return group;
     }
-    step.append(harder, selected, easier);
-
-    shell.content.append(element(document, "p", { className: "appamada-subheading", text: "変更案" }), step);
-
-    const specialGrid = element(document, "div", { className: "appamada-level-grid" });
-    const specialButtons = SPECIAL_LEVELS.map((level) => levelButton(level, selectLevel));
-    specialGrid.append(...specialButtons);
-    shell.content.append(
-      element(document, "p", { className: "appamada-subheading", text: "特殊レベル" }),
-      specialGrid,
-    );
-
-    const normalHeading = element(document, "p", {
-      className: "appamada-subheading",
-      text: "通常レベルを直接選択",
-    });
-    const normalGrid = element(document, "div", { className: "appamada-level-grid" });
-    const normalButtons = STEP_LEVELS.map((level) => levelButton(level, selectLevel));
-    normalGrid.append(...normalButtons);
-    shell.content.append(normalHeading, normalGrid);
-
-    let comment;
-    const commentControl = commentField(update);
-    comment = commentControl.textarea;
-    shell.content.append(commentControl.wrapper);
-    const statusContainer = element(document, "div");
-    const actions = element(document, "div", { className: "appamada-actions" });
-    const submit = element(document, "button", {
-      className: "appamada-submit",
-      text: offline ? "ブラウザに保存" : "申請を送信",
-      type: "button",
-    });
-    actions.append(submit);
-    shell.content.append(statusContainer, actions);
-
-    function selectLevel(level) {
-      selectedLevel = level;
-      update();
-    }
-
-    function update() {
-      selected.textContent = selectedLevel === null ? "選択してください" : `卍${selectedLevel}`;
-      const harderLevel = getHarderLevel(selectedLevel);
-      const easierLevel = getEasierLevel(selectedLevel);
-      const busy = submit.dataset.submitting === "true" || submit.dataset.completed === "true";
-      harder.disabled = offline || busy || harderLevel === null;
-      easier.disabled = offline || busy || easierLevel === null;
-      for (const button of [...specialButtons, ...normalButtons]) {
-        button.setAttribute("aria-pressed", String(button.dataset.level === selectedLevel));
-        button.disabled = busy;
-      }
-      const showNormalGrid = offline || isSpecialLevel(chart.current_level) || isSpecialLevel(selectedLevel);
-      normalHeading.hidden = !showNormalGrid;
-      normalGrid.hidden = !showNormalGrid;
-      submit.disabled =
-        busy || (offline && !outbox) || selectedLevel === null ||
-        (!offline && selectedLevel === chart.current_level) || codePointLength(comment.value) > 500;
-    }
-
-    harder.addEventListener("click", () => {
-      const level = getHarderLevel(selectedLevel);
-      if (level !== null) selectLevel(level);
-    });
-    easier.addEventListener("click", () => {
-      const level = getEasierLevel(selectedLevel);
-      if (level !== null) selectLevel(level);
-    });
-    submit.addEventListener("click", () => {
-      if (submit.disabled) return;
-      const payload = commonPayload(song, "change", comment.value.normalize("NFC"));
-      payload.proposed_level = selectedLevel;
-      void runSubmit({ song, payload, button: submit, updateDisabled: update, statusContainer, offline });
-    });
-    update();
-  }
-
-  function renderNew(song, offline = false) {
-    const shell = modalShell("不放逸 新規譜面申請");
-    if (offline) offlineInfo(shell);
-    shell.content.append(
-      facts([
-        ["曲名", song.title],
-        ["artist", song.artist],
-        ["md5", song.md5],
-        ["投稿者", parsedPage.user.name],
-      ]),
-      element(document, "p", { className: "appamada-subheading", text: "難易度" }),
-    );
-
-    let selectedLevel = null;
-    const groups = [
-      ["通常", STEP_LEVELS.slice(0, 10)],
-      ["10～12", STEP_LEVELS.slice(10, 19)],
-      ["高難度", STEP_LEVELS.slice(19)],
-      ["特殊", SPECIAL_LEVELS],
-    ];
-    const levelButtons = [];
-    for (const [label, levels] of groups) {
-      const grid = element(document, "div", { className: "appamada-level-grid" });
-      const buttons = levels.map((level) => levelButton(level, selectLevel));
-      levelButtons.push(...buttons);
-      grid.append(...buttons);
-      shell.content.append(
-        element(document, "p", { className: "appamada-subheading", text: label }),
-        grid,
-      );
-    }
-
-    let comment;
-    const commentControl = commentField(update);
-    comment = commentControl.textarea;
-    shell.content.append(commentControl.wrapper);
-    const statusContainer = element(document, "div");
-    const actions = element(document, "div", { className: "appamada-actions" });
-    const submit = element(document, "button", {
-      className: "appamada-submit",
-      text: offline ? "ブラウザに保存" : "申請を送信",
-      type: "button",
-    });
-    actions.append(submit);
-    shell.content.append(statusContainer, actions);
-
-    function selectLevel(level) {
-      selectedLevel = level;
-      update();
-    }
-
-    function update() {
-      const busy = submit.dataset.submitting === "true" || submit.dataset.completed === "true";
-      for (const button of levelButtons) {
-        button.setAttribute("aria-pressed", String(button.dataset.level === selectedLevel));
-        button.disabled = busy;
-      }
-      submit.disabled = busy || (offline && !outbox) || selectedLevel === null || codePointLength(comment.value) > 500;
-    }
-
-    submit.addEventListener("click", () => {
-      if (submit.disabled) return;
-      const payload = commonPayload(song, "new", comment.value.normalize("NFC"));
-      Object.assign(payload, {
-        title: song.title,
-        artist: song.artist,
-        proposed_level: selectedLevel,
-      });
-      void runSubmit({ song, payload, button: submit, updateDisabled: update, statusContainer, offline });
-    });
-    update();
-  }
-
-  function renderDelete(song, chart, offline = false) {
-    const shell = modalShell("不放逸 削除申請");
-    if (offline) offlineInfo(shell);
-    shell.content.append(
-      facts([
-        ["曲名", chart.title],
-        ["artist", chart.artist],
-        ["投稿者", parsedPage.user.name],
-        ["現在難易度", offline ? "取得できません" : chart.current_level],
-      ]),
-      element(document, "p", {
+    const subheading = text => element(document, "p", { className: "appamada-subheading", text });
+    if (isChange) {
+      const step = element(document, "div", { className: "appamada-step" });
+      harder = element(document, "button", { text: "難しく ↑", type: "button" });
+      selected = element(document, "span", { className: "appamada-selected" });
+      easier = element(document, "button", { text: "易しく ↓", type: "button" });
+      harder.addEventListener("click", () => selectLevel(getHarderLevel(selectedLevel)));
+      easier.addEventListener("click", () => selectLevel(getEasierLevel(selectedLevel)));
+      step.append(harder, selected, easier);
+      normalHeading = subheading("通常レベルを直接選択");
+      normalGrid = grid(STEP_LEVELS);
+      shell.content.append(subheading("変更案"), step, subheading("特殊レベル"),
+        grid(SPECIAL_LEVELS), normalHeading, normalGrid);
+    } else if (isNew) {
+      shell.content.append(subheading("難易度"));
+      for (const [label, levels] of [
+        ["通常", STEP_LEVELS.slice(0, 10)], ["10～12", STEP_LEVELS.slice(10, 19)],
+        ["高難度", STEP_LEVELS.slice(19)], ["特殊", SPECIAL_LEVELS],
+      ]) shell.content.append(subheading(label), grid(levels));
+    } else {
+      shell.content.append(element(document, "p", {
         className: "appamada-warning",
         text: "卍0未満として不放逸から削除すべき譜面のみ申請してください。",
-      }),
-    );
-
-    let comment;
-    const commentControl = commentField(update);
-    comment = commentControl.textarea;
-    shell.content.append(commentControl.wrapper);
+      }));
+    }
+    const { textarea: comment, wrapper } = commentField(update);
     const statusContainer = element(document, "div");
     const actions = element(document, "div", { className: "appamada-actions" });
     const submit = element(document, "button", {
-      className: "appamada-submit appamada-submit-danger",
-      text: offline ? "ブラウザに保存" : "申請を送信",
-      type: "button",
+      className: "appamada-submit" + (type === "delete" ? " appamada-submit-danger" : ""),
+      text: "申請を送信", type: "button",
     });
     actions.append(submit);
-    shell.content.append(statusContainer, actions);
+    shell.content.append(wrapper, statusContainer, actions);
+
+    function selectLevel(value) {
+      if (value === null) return;
+      edited = true;
+      selectedLevel = value;
+      update();
+    }
 
     function update() {
       const busy = submit.dataset.submitting === "true" || submit.dataset.completed === "true";
-      submit.disabled = busy || (offline && !outbox) || codePointLength(comment.value) > 500;
+      if (isChange) {
+        selected.textContent = selectedLevel === null ? "選択してください" : "卍" + selectedLevel;
+        const noSteps = current === null || phase === "offline" || phase === "blocked";
+        harder.disabled = busy || noSteps || getHarderLevel(selectedLevel) === null;
+        easier.disabled = busy || noSteps || getEasierLevel(selectedLevel) === null;
+        const showGrid = link || phase === "offline" || isSpecialLevel(current) || isSpecialLevel(selectedLevel);
+        normalHeading.hidden = normalGrid.hidden = !showGrid;
+      }
+      for (const button of buttons) {
+        button.setAttribute("aria-pressed", String(button.dataset.level === selectedLevel));
+        button.disabled = busy || phase === "blocked";
+      }
+      const allowed = phase === "ready" || (phase === "offline" && outbox);
+      submit.disabled = !song || !allowed || busy || codePointLength(comment.value) > 500 ||
+        (type !== "delete" && selectedLevel === null) || (isChange && selectedLevel === current);
     }
 
     submit.addEventListener("click", () => {
+      if (activeModal !== shell) return;
+      update();
       if (submit.disabled) return;
-      const payload = commonPayload(song, "delete", comment.value.normalize("NFC"));
-      payload.proposed_level = "削除";
-      void runSubmit({ song, payload, button: submit, updateDisabled: update, statusContainer, offline });
+      const payload = commonPayload(song, type, comment.value.normalize("NFC"));
+      payload.proposed_level = type === "delete" ? "削除" : selectedLevel;
+      if (isNew) Object.assign(payload, { title: song.title, artist: song.artist });
+      void runSubmit({ song, payload, button: submit, updateDisabled: update, statusContainer, offline: phase === "offline" });
     });
+
+    function showMetadata(data) {
+      title.textContent = data.title;
+      artist.textContent = data.artist;
+    }
+    function verified(verifiedSong) {
+      song = verifiedSong;
+      showMetadata(song);
+      if (link) info.replaceChildren(statusNode(document, "不放逸の登録状況を確認中です。先に入力できます。"));
+    }
+    function finish(chart, offline = false) {
+      phase = offline ? "offline" : "ready";
+      current = offline ? null : chart?.current_level ?? null;
+      if (level) level.textContent = offline ? "取得できません" : (link ? "卍" : "") + current;
+      if (isChange && !edited) selectedLevel = current;
+      info.replaceChildren();
+      if (offline) {
+        offlineInfo(info);
+        submit.textContent = "ブラウザに保存";
+        if (isChange) {
+          for (const button of [harder, easier]) {
+            button.title = "現在難易度を取得できないため選択できません。下のレベルから直接選んでください。";
+            button.setAttribute("aria-label", button.textContent + "（現在難易度を取得できないため選択できません）");
+          }
+        }
+      } else if (!isNew) {
+        showMetadata(chart);
+        if (tentative !== null && current !== tentative) {
+          info.append(statusNode(document, "一覧では卍" + tentative + "ですが、現在は卍" + current + "です。"));
+        }
+      }
+      update();
+    }
+    function block(message, offerSong = false) {
+      phase = "blocked";
+      if (level) level.textContent = "確認できません";
+      info.replaceChildren(statusNode(document, message, "error"));
+      if (offerSong) {
+        const open = element(document, "a", { className: "appamada-link", text: "曲ページを新しいタブで開く" });
+        open.href = link.href;
+        open.target = "_blank";
+        open.rel = "noopener";
+        info.append(open);
+      }
+      update();
+      submit.remove();
+    }
     update();
+    return { shell, verified, finish, block };
   }
 
   async function openWorkflow(applicationType, linkedSong) {
     closeMenu();
-    const shell = modalShell("不放逸 申請");
+    // Individual pages retain their existing prefetch and loading behaviour.
+    let form = linkedSong ? applicationForm(applicationType, linkedSong) : null;
+    const shell = form?.shell ?? modalShell("不放逸 申請");
     let song = parsedPage.song;
+    const paused = lookupUnavailableUntil > Date.now();
     let pendingLookup;
     if (linkedSong) {
-      const lookupPaused = lookupUnavailableUntil > Date.now();
-      shell.content.append(statusNode(document, lookupPaused ? "BMS-IRの譜面情報を確認しています。"
-        : "BMS-IRの譜面情報と不放逸の登録状況を確認しています。"));
       const controller = new window.AbortController();
       shell.cancelLoad = () => controller.abort();
       const pendingSong = loadSong(linkedSong.lookupUrl, controller.signal);
-      if (!lookupPaused) {
-        // The verified link identifies the lookup target before metadata arrives.
-        // Handle rejection now, even if the metadata fails or the form is closed meanwhile.
+      if (!paused) {
+        // Observe failures even when the chart fails verification or is dismissed.
         pendingLookup = apiClient.lookup(linkedSong.md5).then(
           (value) => ({ ok: true, value }),
           (error) => ({ ok: false, error }),
         );
       }
-      const result = await pendingSong;
+      const result = await pendingSong.catch(() => ({ ok: false }));
       if (activeModal !== shell) return;
       shell.cancelLoad = null;
       if (!result.ok || result.song.md5 !== linkedSong.md5) {
-        shell.content.replaceChildren(statusNode(document,
-          result.ok || result.error === "MD5_MISMATCH" ? errorMessageFor("MD5_MISMATCH") :
-            "リンク先の譜面情報を確認できませんでした。曲ページを開いて申請してください。", "error"));
-        const link = element(document, "a", { className: "appamada-link", text: "曲ページを新しいタブで開く" });
-        link.href = linkedSong.href;
-        link.target = "_blank";
-        link.rel = "noopener";
-        shell.content.append(link);
+        form.block(result.ok || result.error === "MD5_MISMATCH" ? errorMessageFor("MD5_MISMATCH") :
+          "リンク先の譜面情報を確認できませんでした。曲ページを開いて申請してください。", true);
         return;
       }
       song = result.song;
+      form.verified(song);
+    } else {
+      shell.content.append(statusNode(document, "登録状況を確認しています。"));
     }
-    function renderOffline() {
-      if (applicationType === "change") renderChange(song, song, true);
-      else if (applicationType === "delete") renderDelete(song, song, true);
-      else renderNew(song, true);
+    function finish(chart, offline = false) {
+      if (!form) {
+        form = applicationForm(applicationType);
+        form.verified(song);
+      }
+      form.finish(chart, offline);
     }
-    if (!pendingLookup && lookupUnavailableUntil > Date.now()) { renderOffline(); return; }
-    shell.content.replaceChildren(statusNode(document, "登録状況を確認しています。"));
+    function reject(message, heading = "申請できません") {
+      if (form) form.block(message);
+      else showMessage(heading, message);
+    }
+    if (paused) { finish(null, true); return; }
+    let lookup;
     try {
-      let lookup;
       if (pendingLookup) {
         const settled = await pendingLookup;
         if (!settled.ok) throw settled.error;
         lookup = settled.value;
       } else lookup = await apiClient.lookup(song.md5);
-      if (activeModal !== shell) return;
-      lookupUnavailableUntil = 0;
-      if (!lookup.ok) {
-        logger?.debug?.("LOOKUP_FAILED", lookup.error.code);
-        showMessage("申請できません", errorMessageFor(lookup.error.code));
-        return;
-      }
-      if ((applicationType === "change" || applicationType === "delete") && !lookup.exists) {
-        showMessage(
-          "申請できません",
-          "不放逸に未登録です。新規譜面申請を利用してください。",
-        );
-        return;
-      }
-      if (applicationType === "new" && lookup.exists) {
-        showMessage(
-          "申請できません",
-          "すでに不放逸に登録されています。難易度変更申請を利用してください。",
-        );
-        return;
-      }
-      if (applicationType === "change") renderChange(song, lookup.chart);
-      else if (applicationType === "delete") renderDelete(song, lookup.chart);
-      else renderNew(song);
     } catch (error) {
+      if (activeModal !== shell) return;
       const code = error instanceof ApiClientError ? error.code : "INTERNAL_ERROR";
       logger?.debug?.("LOOKUP_FAILED", code);
-      if (activeModal !== shell) return;
       if (isCommunicationError(code)) {
         markLookupUnavailable(code);
-        renderOffline();
-      } else showMessage("通信エラー", errorMessageFor(code));
+        finish(null, true);
+      } else reject(errorMessageFor(code), "通信エラー");
+      return;
+    }
+    if (activeModal !== shell) return;
+    lookupUnavailableUntil = 0;
+    if (!lookup.ok) {
+      logger?.debug?.("LOOKUP_FAILED", lookup.error.code);
+      reject(errorMessageFor(lookup.error.code));
+    } else if (applicationType !== "new" && !lookup.exists) {
+      reject("不放逸に未登録です。新規譜面申請を利用してください。");
+    } else if (applicationType === "new" && lookup.exists) {
+      reject("すでに不放逸に登録されています。難易度変更申請を利用してください。");
+    } else if (linkedSong && lookup.exists && !isAllowedLevel(lookup.chart.current_level)) {
+      reject(errorMessageFor("CURRENT_LEVEL_UNSUPPORTED"));
+    } else {
+      finish(lookup.chart);
     }
   }
 

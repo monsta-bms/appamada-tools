@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         不放逸 BMSIR申請
 // @namespace    https://github.com/monsta-bms/appamada-tools
-// @version      0.4.16
+// @version      0.4.17
 // @description  BMSIRから不放逸への譜面申請を補助します
 // @match        https://bms-ir.org/new/song*
 // @match        https://www.bms-ir.org/new/song*
@@ -9,6 +9,22 @@
 // @match        https://www.bms-ir.org/new/player?*
 // @match        https://bms-ir.org/new/player/history?*
 // @match        https://www.bms-ir.org/new/player/history?*
+// @match        https://bms-ir.org/new/player/records*
+// @match        https://www.bms-ir.org/new/player/records*
+// @match        https://bms-ir.org/new/player/likes*
+// @match        https://www.bms-ir.org/new/player/likes*
+// @match        https://bms-ir.org/new/player/lamps*
+// @match        https://www.bms-ir.org/new/player/lamps*
+// @match        https://bms-ir.org/new/player/today*
+// @match        https://www.bms-ir.org/new/player/today*
+// @match        https://bms-ir.org/new/table*
+// @match        https://www.bms-ir.org/new/table*
+// @match        https://bms-ir.org/new/tables*
+// @match        https://www.bms-ir.org/new/tables*
+// @match        https://bms-ir.org/new/ranking*
+// @match        https://www.bms-ir.org/new/ranking*
+// @match        https://bms-ir.org/new/uploader*
+// @match        https://www.bms-ir.org/new/uploader*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_addStyle
 // @grant        GM.getValue

@@ -10,11 +10,17 @@ const md5 = "b89279d026c9d40d0f5eedde2e25b920";
 const songUrl = `https://bms-ir.org/new/song?songmd5=${md5}&view=new`;
 const songHtml = await readFile(new URL("./fixtures/logged-in-song-account-menu.html", import.meta.url), "utf8");
 
-test("only the two BMS-IR player paths are eligible", () => {
+test("only supported exact BMS-IR listing paths are eligible", () => {
   for (const url of [profile, profile.replace("/player?", "/player/history?").replace("//bms-ir", "//www.bms-ir")]) {
     assert.equal(isPlayerLinkPage(url), true);
   }
-  for (const url of [songUrl, profile.replace("/player?", "/player/records?"), profile.replace("https:", "http:"),
+  for (const path of ["/new/songs", "/new/player/records", "/new/player/likes", "/new/player/lamps", "/new/player/today", "/new/table", "/new/tables", "/new/ranking", "/new/uploader"]) {
+    for (const host of ["bms-ir.org", "www.bms-ir.org"]) {
+      assert.equal(isPlayerLinkPage(`https://${host}${path}?q=a`), true);
+      assert.equal(isPlayerLinkPage(`https://${host}${path}/other`), false);
+    }
+  }
+  for (const url of [songUrl, profile.replace("/player?", "/player/settings?"), profile.replace("https:", "http:"),
     profile.replace("bms-ir.org", "bms-ir.org.example.com"), profile.replace(".org", ".org:8443")]) {
     assert.equal(isPlayerLinkPage(url), false);
   }
@@ -27,7 +33,8 @@ test("trusted song links preserve their original destination but use an exact sa
   const nested = a.firstChild;
   const destination = `https://www.bms-ir.org/new/song?songmd5=${md5.toUpperCase()}&view=both#rank`;
   a.setAttribute("href", destination);
-  assert.deepEqual(resolveLinkTarget(nested, profile), { md5, href: destination, lookupUrl: songUrl });
+  assert.deepEqual(resolveLinkTarget(nested, profile), { md5, href: destination, lookupUrl: songUrl,
+    preview: { title: "曲名", artist: "", level: null, tags: [] } });
   for (const url of [destination.replace("www.bms-ir.org", "other.example"), destination.replace("https:", "http:"),
     destination.replace("www.bms-ir.org", "user@www.bms-ir.org"), destination.replace("/song?", "/song/extra?"),
     `/new/song?songmd5=${md5}&songmd5=${md5}`, "/new/song?songmd5=broken", "javascript:void(0)"]) {
@@ -42,6 +49,39 @@ test("trusted song links preserve their original destination but use an exact sa
   const nav = window.document.createElement("nav");
   nav.append(a);
   assert.equal(resolveLinkTarget(nested, profile), null);
+});
+
+test("row hints use only the chosen chart, preserving badge order and URL-encoded levels", t => {
+  const { window } = new JSDOM(`<table><tr><td><a href="${songUrl}"><b>曲名</b></a>
+    <div class="score-artist">artist</div></td><td class="score-level">☆4</td>
+    <td><span class="tag">st4</span><a class="tag" href="/new/player/lamps?table=appamada&amp;level=11%2B">SP卍11+</a>
+    <span class="tag">dl4</span><table><tr><td><span class="tag">入れ子</span></td></tr></table></td></tr>
+    <tr><td><span class="tag">別の譜面</span></td></tr></table>`, { url: profile });
+  t.after(() => window.close());
+  const doc = window.document;
+  const preview = () => resolveLinkTarget(doc.querySelector("b"), profile).preview;
+  assert.deepEqual(preview(), { title: "曲名", artist: "artist", tags: ["st4","SP卍11+","dl4"], level: "11+" });
+  const badge = doc.querySelector("a.tag");
+  for (const level of ["0", "10-", "13+", "?", "★★6?", "隔離"]) {
+    badge.textContent = "SP卍" + level;
+    badge.href = "/new/player/lamps?table=appamada&level=" + encodeURIComponent(level);
+    assert.equal(preview().level, level);
+  }
+  badge.textContent = "SP卍4";
+  for (const href of ["/new/player/lamps?table=other&level=4", "/new/player/lamps?table=appamada&level=5",
+    "/new/player/lamps?table=appamada&level=4&level=4", "/new/player/lamps?table=appamada&table=x&level=4",
+    "https://example.com/new/table?table=appamada&level=4", "javascript:void(0)"]) {
+    badge.href = href;
+    assert.equal(preview().level, null);
+  }
+  badge.href = "/new/player/lamps?table=appamada&level=4";
+  const other = badge.cloneNode(true);
+  other.textContent = "SP卍5";
+  other.href = "/new/player/lamps?table=appamada&level=5";
+  badge.after(other);
+  assert.equal(preview().level, null);
+  other.href = "/new/song?songmd5=" + "a".repeat(32);
+  assert.deepEqual(preview().tags, []);
 });
 
 test("linked chart loading checks the hash and does not run fetched scripts or modify the page", async (t) => {

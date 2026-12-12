@@ -18,13 +18,13 @@ const apiUrlPattern = /apiUrl:\s*"(https:\/\/[^"\s]+)"/g;
 const linkedMd5 = "d".repeat(32);
 const settingsKey = "appamada.context-menu-settings.v1";
 
-async function linkedPage(t, { history = false, loggedIn = true, loadChart, respondToLookup } = {}) {
+async function linkedPage(t, { history = false, listing, loggedIn = true, loadChart, respondToLookup } = {}) {
   const [source, song] = await Promise.all([
     readFile(builtDistUrl, "utf8"),
     readFile(new URL("logged-in-song-account-menu.html", fixtureUrl), "utf8"),
   ]);
   const originalMd5 = new URL(pageUrl).searchParams.get("songmd5");
-  const url = history ? "https://www.bms-ir.org/new/player/history?id=222222&client_view=all_clients"
+  const url = listing ? "https://bms-ir.org" + listing : history ? "https://www.bms-ir.org/new/player/history?id=222222&client_view=all_clients"
     : "https://bms-ir.org/new/player?id=222222";
   const dom = new JSDOM(song, { url, runScripts: "outside-only" });
   t.after(() => dom.window.close());
@@ -84,6 +84,48 @@ async function linkedPage(t, { history = false, loggedIn = true, loadChart, resp
     secondary: doc.querySelector("tr:nth-child(2) a") };
 }
 
+test("small help controls explain each label without changing preferences, fetching, or submitting", async t => {
+  const p = await linkedPage(t, { history: true });
+  const panel = p.doc.querySelector(".appamada-link-settings");
+  const buttons = [...panel.querySelectorAll(".appamada-link-settings-question")];
+  const description = panel.querySelector(".appamada-link-settings-explanation");
+  const [song, links] = buttons;
+  assert.equal(buttons.length, 2);
+  assert.equal(description.hidden, true);
+  const before = new Map(p.storage);
+  for (const [i, button] of buttons.entries()) {
+    assert.equal(button.previousElementSibling.querySelector("input").name, i ? "linksEnabled" : "songEnabled");
+    assert.equal(button.closest("label"), null);
+    assert.equal(button.textContent, "[?]");
+    assert.equal(button.getAttribute("aria-controls"), description.id);
+    assert.equal(button.getAttribute("aria-expanded"), "false");
+    button.click();
+    assert.equal(button.getAttribute("aria-expanded"), "true");
+    assert.equal(description.hidden, false);
+    assert.match(description.textContent, i ? /曲名リンク/ : /アーティスト名/);
+    assert.equal(panel.querySelectorAll('[aria-expanded="true"]').length, 1);
+  }
+  links.click();
+  assert.equal(description.hidden, true);
+  song.click();
+  song.dispatchEvent(new p.doc.defaultView.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  assert.equal(description.hidden, true);
+  assert.equal(panel.hidden, false);
+  links.click();
+  p.doc.body.dispatchEvent(new p.doc.defaultView.Event("pointerdown", { bubbles: true }));
+  assert.equal(description.hidden, true);
+  await p.tick();
+  assert.deepEqual(p.storage, before);
+  assert.equal(panel.querySelectorAll("input:checked").length, 0);
+  assert.deepEqual([p.gets, p.posts, p.chartReads], [[], [], []]);
+  p.enable();
+  song.click();
+  panel.querySelector(".appamada-link-settings-hide").click();
+  p.doc.querySelector(".appamada-link-settings-launcher").click();
+  assert.equal(description.hidden, true);
+  assert.equal(panel.querySelector('[name="linksEnabled"]').checked, true);
+});
+
 test("player pages keep native links until opted in, and preserve Shift+right-click, × and opening a new tab", async t => {
   for (const history of [false, true]) {
     const p = await linkedPage(t, { history });
@@ -106,6 +148,22 @@ test("player pages keep native links until opted in, and preserve Shift+right-cl
     assert.equal(p.rightClick(p.primary), false);
     assert.equal(p.doc.querySelector(".appamada-menu"), null);
     assert.deepEqual([p.gets, p.posts, p.chartReads], [[], [], []]);
+  }
+});
+
+test("expanded lists keep browsing passive and open the existing workflow only for a selected song", async t => {
+  for (const path of ["/new/songs", "/new/player/records", "/new/player/likes", "/new/player/lamps", "/new/player/today", "/new/table", "/new/tables", "/new/ranking", "/new/uploader"]) {
+    const p = await linkedPage(t, { listing: path });
+    assert.equal(p.rightClick(p.primary), false);
+    p.enable();
+    assert.equal(p.rightClick(p.primary, { shiftKey: true }), false);
+    assert.equal(p.rightClick(p.primary), true);
+    assert.deepEqual([p.gets, p.posts, p.chartReads], [[], [], []]);
+    p.select("change");
+    await p.tick();
+    assert.deepEqual(p.gets, [linkedMd5]);
+    assert.deepEqual(p.chartReads, [linkedMd5]);
+    assert.deepEqual(p.posts, []);
   }
 });
 
@@ -137,7 +195,15 @@ test("all three forms submit the selected chart and the viewing account, without
   }
 });
 
-test("linked chart and lookup start together; reopening the same chart reuses both reads", async t => {
+function addBadges(p, level = "4") {
+  const cell = p.primary.closest("tr").insertCell();
+  cell.innerHTML = '<span class="tag">st4</span><a class="tag"></a><span class="tag">dl4</span>';
+  const badge = cell.querySelector("a");
+  badge.href = "/new/player/lamps?table=appamada&level=" + encodeURIComponent(level);
+  badge.textContent = "SP卍" + level;
+}
+
+test("linked chart and lookup start together; draft survives both response orders and cached reopening", async t => {
   for (const chartFirst of [true, false]) {
     let finishChart, finishLookup;
     const p = await linkedPage(t, {
@@ -145,25 +211,166 @@ test("linked chart and lookup start together; reopening the same chart reuses bo
         new Promise(resolve => { finishChart = () => resolve(chartResponse(html)); }),
       respondToLookup: ({ respond }) => { finishLookup = respond; },
     });
+    addBadges(p);
     p.enable();
     p.rightClick(p.primary);
     p.select("change");
+    const modal = p.doc.querySelector(".appamada-modal");
+    const comment = modal.querySelector("textarea");
+    const submit = modal.querySelector(".appamada-submit");
+    assert.match(modal.textContent, /リンクの表示名/);
+    assert.match(modal.textContent, /卍4（仮・確認中）/);
+    assert.deepEqual([...modal.querySelectorAll(".appamada-tags span")].map(n=>n.textContent), ["st4","SP卍4","dl4"]);
+    assert.equal(modal.querySelector(".appamada-tags a"), null);
+    modal.querySelector(".appamada-step button").click();
+    assert.equal(modal.querySelector(".appamada-selected").textContent, "卍5");
+    comment.focus();
+    comment.value = "編集中";
+    comment.dispatchEvent(new p.doc.defaultView.Event("input"));
+    comment.setSelectionRange(1, 1);
     await p.tick();
     assert.deepEqual(p.chartReads, [linkedMd5]);
     assert.deepEqual(p.gets, [linkedMd5], "registration lookup starts before the chart read completes");
-    assert.equal(p.doc.querySelector(".appamada-submit"), null);
+    assert.equal(submit.disabled, true);
+    submit.click();
     (chartFirst ? finishChart : finishLookup)();
     await p.tick();
-    assert.equal(p.doc.querySelector(".appamada-submit"), null, "both results are required");
+    assert.equal(submit.disabled, true, "both results are required");
+    submit.click();
+    assert.deepEqual(p.posts, []);
+    assert.equal([...p.storage.keys()].some(k => k.includes("outbox.v1.entry.")), false);
     (chartFirst ? finishLookup : finishChart)();
     await p.tick();
-    assert.match(p.doc.querySelector(".appamada-modal").textContent, /登録済みの曲/);
+    assert.equal(modal, p.doc.querySelector(".appamada-modal"));
+    assert.match(modal.textContent, /登録済みの曲/);
+    assert.match(modal.textContent, /現在は卍10/);
+    assert.equal(p.doc.activeElement, comment);
+    assert.equal(comment.selectionStart, 1);
+    assert.equal(comment.value, "編集中");
+    assert.equal(modal.querySelector(".appamada-selected").textContent, "卍5");
+    assert.equal(submit.disabled, false);
+    modal.querySelector('[data-level="10"]').click();
+    assert.equal(submit.disabled, true);
     p.doc.querySelector(".appamada-close").click();
     p.rightClick(p.primary);
     p.select("delete");
     await p.tick();
     assert.match(p.doc.querySelector(".appamada-modal").textContent, /削除申請/);
     assert.deepEqual([p.chartReads, p.gets, p.posts], [[linkedMd5], [linkedMd5], []]);
+  }
+});
+
+test("no tag does not mean unregistered, and a tag alone is not a proposal", async t => {
+  for (const tagged of [true,false]) {
+    let complete;
+    const p = await linkedPage(t, { respondToLookup: ({ respond }) => { complete = respond; } });
+    if (tagged) addBadges(p, "13-");
+    p.enable();
+    p.rightClick(p.primary);
+    p.select("change");
+    const modal = p.doc.querySelector(".appamada-modal");
+    const chosen = modal.querySelector(".appamada-selected");
+    const submit = modal.querySelector(".appamada-submit");
+    assert.equal(chosen.textContent, tagged ? "卍13-" : "選択してください");
+    if (!tagged) {
+      modal.querySelector('[data-level="10+"]').click();
+      assert.equal(modal.querySelector(".appamada-step button").disabled, true);
+    }
+    await p.tick();
+    assert.equal(submit.disabled, true);
+    complete();
+    await p.tick();
+    assert.equal(chosen.textContent, tagged ? "卍10" : "卍10+");
+    assert.equal(submit.disabled, tagged);
+    assert.deepEqual(p.posts, []);
+  }
+});
+
+test("new and delete keep draft comments, verify the target, and send no row hints", async t => {
+  for (const action of ["new","delete"]) {
+    let complete;
+    const p = await linkedPage(t, { respondToLookup: ({ respond }) => { complete = respond; } });
+    addBadges(p);
+    p.enable();
+    const target = action === "new" ? p.secondary : p.primary;
+    if (action === "new") {
+      const tag = p.doc.createElement("span");
+      tag.className = "tag";
+      tag.textContent = "<img src=x>st8";
+      target.closest("td").append(tag);
+    }
+    p.rightClick(target);
+    p.select(action);
+    const modal = p.doc.querySelector(".appamada-modal");
+    const submit = modal.querySelector(".appamada-submit");
+    const comment = modal.querySelector("textarea");
+    comment.value = "送信前の入力";
+    if (action === "new") {
+      assert.equal(modal.querySelector(".appamada-tags").textContent, "<img src=x>st8");
+      assert.equal(modal.querySelector("img"), null);
+      modal.querySelector('[data-level="12+"]').click();
+    } else assert.match(modal.textContent, /SP卍4/);
+    await p.tick();
+    assert.equal(submit.disabled, true);
+    complete();
+    await p.tick();
+    assert.equal(submit.disabled, false);
+    assert.deepEqual(p.posts, []);
+    submit.click();
+    await p.tick();
+    assert.equal(p.posts.length, 1);
+    const [payload] = p.posts;
+    assert.equal(payload.comment, "送信前の入力");
+    assert.equal(payload.proposed_level, action === "new" ? "12+" : "削除");
+    if (action === "new") assert.equal(payload.title, "曲ページの正式な曲名");
+    assert.doesNotMatch(JSON.stringify(payload), /SP卍4|st8|preview|tags|リンクの表示名/);
+  }
+});
+
+test("wrong application types never submit, preserve text, and cannot be re-enabled", async t => {
+  for (const action of ["change","delete","new"]) {
+    const p = await linkedPage(t);
+    p.enable();
+    p.rightClick(action === "new" ? p.primary : p.secondary);
+    p.select(action);
+    const modal = p.doc.querySelector(".appamada-modal");
+    const submit = modal.querySelector(".appamada-submit");
+    modal.querySelector("textarea").value = "残す";
+    await p.tick();
+    assert.match(modal.textContent, /申請を利用してください/);
+    assert.equal(modal.querySelector("textarea").value, "残す");
+    assert.equal(modal.querySelector(".appamada-submit"), null);
+    submit.click();
+    await p.tick();
+    assert.deepEqual(p.posts, []);
+  }
+});
+
+test("offline transition preserves explicit edits but cannot save an untouched provisional level", async t => {
+  for (const edited of [false,true]) {
+    const p = await linkedPage(t, { respondToLookup: ({ fail }) => fail() });
+    addBadges(p);
+    p.enable();
+    p.rightClick(p.primary);
+    p.select("change");
+    const modal = p.doc.querySelector(".appamada-modal");
+    modal.querySelector("textarea").value = "通信中";
+    if (edited) modal.querySelector('[data-level="13-"]').click();
+    await p.tick();
+    const button = modal.querySelector(".appamada-submit");
+    assert.equal(button.textContent, "ブラウザに保存");
+    assert.equal(button.disabled, !edited);
+    assert.equal(modal.querySelector(".appamada-step button").disabled, true);
+    assert.equal(modal.querySelector(".appamada-selected").textContent, edited ? "卍13-" : "選択してください");
+    button.click();
+    await p.tick();
+    assert.deepEqual(p.posts, []);
+    const entry = [...p.storage.entries()].find(([key]) => key.includes("outbox.v1.entry."))?.[1];
+    if (edited) {
+      assert.equal(entry.payload.proposed_level, "13-");
+      assert.equal(entry.payload.comment, "通信中");
+      assert.doesNotMatch(JSON.stringify(entry), /SP卍4|preview|tags/);
+    } else assert.equal(entry, undefined);
   }
 });
 
@@ -244,7 +451,7 @@ function configuredApiUrl(source) {
 function assertReleaseMetadata(source, apiUrl) {
   assert.equal(source.startsWith("// ==UserScript=="), true);
   assert.match(source, /^\/\/ @name\s+不放逸 BMSIR申請$/m);
-  assert.equal(source.match(/^\/\/ @version\s+(.+)$/m)?.[1], "0.4.16");
+  assert.equal(source.match(/^\/\/ @version\s+(.+)$/m)?.[1], "0.4.17");
   assert.doesNotMatch(source, /採用されると管理者の○反映時にkkj/);
   assert.match(source, /^\/\/ @run-at\s+document-idle$/m);
   assert.match(source, /^\/\/ @noframes$/m);
@@ -259,6 +466,22 @@ function assertReleaseMetadata(source, apiUrl) {
     "// @match        https://www.bms-ir.org/new/player?*",
     "// @match        https://bms-ir.org/new/player/history?*",
     "// @match        https://www.bms-ir.org/new/player/history?*",
+    "// @match        https://bms-ir.org/new/player/records*",
+    "// @match        https://www.bms-ir.org/new/player/records*",
+    "// @match        https://bms-ir.org/new/player/likes*",
+    "// @match        https://www.bms-ir.org/new/player/likes*",
+    "// @match        https://bms-ir.org/new/player/lamps*",
+    "// @match        https://www.bms-ir.org/new/player/lamps*",
+    "// @match        https://bms-ir.org/new/player/today*",
+    "// @match        https://www.bms-ir.org/new/player/today*",
+    "// @match        https://bms-ir.org/new/table*",
+    "// @match        https://www.bms-ir.org/new/table*",
+    "// @match        https://bms-ir.org/new/tables*",
+    "// @match        https://www.bms-ir.org/new/tables*",
+    "// @match        https://bms-ir.org/new/ranking*",
+    "// @match        https://www.bms-ir.org/new/ranking*",
+    "// @match        https://bms-ir.org/new/uploader*",
+    "// @match        https://www.bms-ir.org/new/uploader*",
   ]);
   assert.deepEqual(source.match(/^\/\/ @grant\s+.+$/gm), [
     "// @grant        GM_xmlhttpRequest",
@@ -564,7 +787,7 @@ test("local candidate saves offline in GM storage and resends after page reopen 
     await until(() => first.window.document.querySelector(".appamada-submit").textContent.includes("保存済み"));
     assert.equal(posted.length, 0);
     const saved = [...values.entries()].find(([key]) => key.includes("entry."))[1];
-    assert.equal(saved.payload.client_version, "0.4.16");
+    assert.equal(saved.payload.client_version, "0.4.17");
     assert.equal(saved.payload.bmsir_user_name, "FixtureUser");
     assert.equal(saved.payload.bmsir_player_id, "123456");
     first.window.dispatchEvent(new first.window.Event("pagehide"));

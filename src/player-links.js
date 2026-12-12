@@ -1,6 +1,12 @@
-import { parseBmsirSongUrl, parseSong } from "./bmsir-parser.js";
+import { normalizeText, parseBmsirSongUrl, parseSong } from "./bmsir-parser.js";
+import { isAllowedLevel } from "./levels.js";
 
-const LINK_PAGE_PATHS = new Set(["/new/player", "/new/player/history"]);
+// @match admits query strings; never enable the UI for an unlisted subpath.
+const LINK_PAGE_PATHS = new Set([
+  "/new/player", "/new/player/history", "/new/songs",
+  "/new/player/records", "/new/player/likes", "/new/player/lamps", "/new/player/today",
+  "/new/table", "/new/tables", "/new/ranking", "/new/uploader",
+]);
 const BMSIR_ORIGINS = new Set(["https://bms-ir.org", "https://www.bms-ir.org"]);
 const SONG_CACHE_TTL_MS = 60_000;
 const SONG_CACHE_LIMIT = 32;
@@ -31,7 +37,45 @@ export function linkedSongUrl(anchor, pageUrl) {
 export function resolveLinkTarget(target, pageUrl) {
   const anchor = target?.closest?.("a[href]");
   if (!anchor || anchor.closest("#user, nav, form, .appamada-menu, .appamada-overlay")) return null;
-  return linkedSongUrl(anchor, pageUrl);
+  const link = linkedSongUrl(anchor, pageUrl);
+  if (!link) return null;
+  return { ...link, preview: rowPreview(anchor, link.md5, pageUrl) };
+}
+
+// The listing is only a display hint. Never pass its text or URLs to the outbox.
+function rowPreview(anchor, md5, pageUrl) {
+  const title = normalizeText(anchor.textContent) || normalizeText(anchor.title);
+  const row = anchor.closest("tr");
+  const result = { title, artist: "", tags: [], level: null };
+  if (!row) return result;
+  const inRow = node => node.closest("tr") === row && !node.closest('[hidden], [aria-hidden="true"]');
+  // A multi-chart row cannot reliably associate its badges with one link.
+  for (const other of row.querySelectorAll("a[href]")) {
+    if (other === anchor || !inRow(other)) continue;
+    const song = linkedSongUrl(other, pageUrl);
+    if (song && song.md5 !== md5) return result;
+  }
+  const artist = [...row.querySelectorAll(".score-artist")].find(inRow);
+  result.artist = normalizeText(artist?.textContent);
+  const candidates = new Set();
+  for (const tag of row.querySelectorAll(".tag")) {
+    if (!inRow(tag)) continue;
+    const text = normalizeText(tag.textContent);
+    if (text && !result.tags.includes(text)) result.tags.push(text);
+    if (!tag.matches("a[href]")) continue;
+    let url;
+    try { url = new URL(tag.getAttribute("href"), pageUrl); } catch { continue; }
+    if (!BMSIR_ORIGINS.has(url.origin) || url.username || url.password ||
+        !["/new/player/lamps", "/new/table"].includes(url.pathname)) continue;
+    const tables = url.searchParams.getAll("table");
+    if (!tables.includes("appamada")) continue;
+    const levels = url.searchParams.getAll("level");
+    const level = levels[0];
+    const matches = text === "SP卍" + level || text === "卍" + level;
+    candidates.add(tables.length === 1 && levels.length === 1 && matches && isAllowedLevel(level) ? level : null);
+  }
+  if (candidates.size === 1) result.level = [...candidates][0];
+  return result;
 }
 
 function unavailable() {
