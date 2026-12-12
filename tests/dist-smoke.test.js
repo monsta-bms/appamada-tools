@@ -18,7 +18,7 @@ const apiUrlPattern = /apiUrl:\s*"(https:\/\/[^"\s]+)"/g;
 const linkedMd5 = "d".repeat(32);
 const settingsKey = "appamada.context-menu-settings.v1";
 
-async function linkedPage(t, { history = false, listing, loggedIn = true, loadChart, respondToLookup } = {}) {
+async function linkedPage(t, { history = false, listing, loggedIn = true, storageAvailable = true, loadChart, respondToLookup } = {}) {
   const [source, song] = await Promise.all([
     readFile(builtDistUrl, "utf8"),
     readFile(new URL("logged-in-song-account-menu.html", fixtureUrl), "utf8"),
@@ -36,7 +36,7 @@ async function linkedPage(t, { history = false, listing, loggedIn = true, loadCh
     <div>7KEYS</div><div>リンク欄のartist</div></td><td><a href="/new/table?id=1">難易度表</a></td></tr>
     <tr><td><a href="/new/song?songmd5=${originalMd5}">別の曲</a></td></tr></tbody></table>`;
   const gets = [], posts = [], chartReads = [], storage = new Map();
-  window.GM = {
+  if (storageAvailable) window.GM = {
     getValue: async key => storage.get(key),
     setValue: async (key, value) => { storage.set(key, structuredClone(value)); },
     deleteValue: async key => { storage.delete(key); },
@@ -231,12 +231,10 @@ test("linked chart and lookup start together; draft survives both response order
     await p.tick();
     assert.deepEqual(p.chartReads, [linkedMd5]);
     assert.deepEqual(p.gets, [linkedMd5], "registration lookup starts before the chart read completes");
-    assert.equal(submit.disabled, true);
-    submit.click();
+    assert.equal(submit.disabled, false, "an explicit proposal can be submitted during verification");
     (chartFirst ? finishChart : finishLookup)();
     await p.tick();
-    assert.equal(submit.disabled, true, "both results are required");
-    submit.click();
+    assert.equal(submit.disabled, false);
     assert.deepEqual(p.posts, []);
     assert.equal([...p.storage.keys()].some(k => k.includes("outbox.v1.entry.")), false);
     (chartFirst ? finishLookup : finishChart)();
@@ -277,7 +275,7 @@ test("no tag does not mean unregistered, and a tag alone is not a proposal", asy
       assert.equal(modal.querySelector(".appamada-step button").disabled, true);
     }
     await p.tick();
-    assert.equal(submit.disabled, true);
+    assert.equal(submit.disabled, tagged);
     complete();
     await p.tick();
     assert.equal(chosen.textContent, tagged ? "卍10" : "卍10+");
@@ -311,7 +309,7 @@ test("new and delete keep draft comments, verify the target, and send no row hin
       modal.querySelector('[data-level="12+"]').click();
     } else assert.match(modal.textContent, /SP卍4/);
     await p.tick();
-    assert.equal(submit.disabled, true);
+    assert.equal(submit.disabled, false);
     complete();
     await p.tick();
     assert.equal(submit.disabled, false);
@@ -339,11 +337,142 @@ test("wrong application types never submit, preserve text, and cannot be re-enab
     await p.tick();
     assert.match(modal.textContent, /申請を利用してください/);
     assert.equal(modal.querySelector("textarea").value, "残す");
-    assert.equal(modal.querySelector(".appamada-submit"), null);
+    assert.equal(submit.disabled, true);
+    assert.equal(submit.textContent, "申請できません");
     submit.click();
     await p.tick();
     assert.deepEqual(p.posts, []);
   }
+});
+
+test("an early click freezes the chosen proposal; chart verification suffices while registration is slow", async t => {
+  for (const action of ["change","new","delete"]) {
+    let verify, lookup;
+    const p = await linkedPage(t, {
+      loadChart: ({ html, chartResponse }) => new Promise(resolve => { verify = () => resolve(chartResponse(html)); }),
+      respondToLookup: ({ fail }) => { lookup = fail; },
+    });
+    p.enable();
+    p.rightClick(action === "new" ? p.secondary : p.primary);
+    p.select(action);
+    const modal = p.doc.querySelector(".appamada-modal");
+    const send = modal.querySelector(".appamada-submit");
+    if (action !== "delete") modal.querySelector('[data-level="11+"]').click();
+    const comment = modal.querySelector("textarea");
+    comment.value = "この内容を一度だけ";
+    assert.equal(send.disabled, false);
+    send.click();
+    send.click();
+    assert.ok(send.disabled && comment.readOnly);
+    comment.value = "later";
+    await p.tick();
+    assert.deepEqual(p.posts, []);
+    assert.equal([...p.storage.keys()].some(k=>k.includes("outbox.v1.entry.")), false);
+    verify();
+    await p.tick();
+    assert.equal(p.posts.length, 1);
+    assert.equal(p.posts[0].comment, "この内容を一度だけ");
+    assert.equal(p.posts[0].proposed_level, action === "delete" ? "削除" : "11+");
+    if (action === "new") assert.equal(p.posts[0].title, "曲ページの正式な曲名");
+    assert.equal(send.textContent, "送信済み");
+    lookup();
+    await p.tick();
+    assert.equal(send.textContent, "送信済み");
+    assert.match(modal.textContent,/申請を送信しました/);
+    assert.equal(p.posts.length, 1);
+  }
+});
+
+test("early submit still rejects mismatched hashes, known duplicates and unchanged levels without POST", async t => {
+  for (const reason of ["md5","registered","unchanged","missing"]) {
+    let verify;
+    const p = await linkedPage(t, {
+      loadChart: ({ html, chartResponse }) => new Promise(resolve => {
+        verify = () => resolve(chartResponse(reason === "md5" ? html.replace(/hash: [0-9a-f]{32}/,"hash: "+"0".repeat(32)) : html));
+      }),
+    });
+    p.enable();
+    p.rightClick(reason === "missing" ? p.secondary : p.primary);
+    p.select(reason === "registered" ? "new" : "change");
+    const modal = p.doc.querySelector(".appamada-modal");
+    modal.querySelector(reason === "unchanged" ? '[data-level="10"]' : '[data-level="7"]').click();
+    modal.querySelector(".appamada-submit").click();
+    await p.tick();
+    verify();
+    await p.tick();
+    assert.match(modal.textContent,/異なる難易度|一致しません|申請を利用/);
+    assert.equal(p.posts.length, 0);
+    assert.equal([...p.storage.keys()].some(k=>k.includes("outbox.v1.entry.")), false);
+  }
+});
+
+test("a submitted intent survives closing its modal; the next form never receives its results", async t => {
+  let verify;
+  const p = await linkedPage(t, {
+    loadChart: ({ html, chartResponse, md5 }) => md5 !== linkedMd5 ? chartResponse(html)
+      : new Promise(resolve => { verify = () => resolve(chartResponse(html)); }),
+  });
+  p.enable();
+  p.rightClick(p.primary);
+  p.select("change");
+  p.doc.querySelector('[data-level="13-"]').click();
+  p.doc.querySelector(".appamada-submit").click();
+  p.doc.querySelector(".appamada-close").click();
+  p.rightClick(p.secondary);
+  p.select("new");
+  await p.tick();
+  const next = p.doc.querySelector(".appamada-modal");
+  const before = next.textContent;
+  verify();
+  await p.tick();
+  assert.equal(next.textContent, before);
+  assert.deepEqual(p.posts.map(p=>p.md5),[linkedMd5]);
+  assert.match(p.doc.querySelector(".appamada-toast").textContent,/送信しました/);
+});
+
+test("a lookup timeout during a requested link verification only queues a verified proposal", async t => {
+  for (const storageAvailable of [true,false]) {
+    let verify;
+    const p=await linkedPage(t, {
+      storageAvailable,
+      loadChart: ({ html,chartResponse }) => new Promise(resolve => { verify = () => resolve(chartResponse(html)); }),
+      respondToLookup: ({ fail }) => fail(),
+    });
+    p.enable();
+    p.rightClick(p.primary);
+    p.select("change");
+    p.doc.querySelector('[data-level="11+"]').click();
+    p.doc.querySelector(".appamada-submit").click();
+    await p.tick();
+    assert.equal([...p.storage.keys()].some(k=>k.includes("outbox.v1.entry.")),false);
+    verify();
+    await p.tick();
+    assert.equal(p.posts.length,0);
+    assert.equal([...p.storage.keys()].some(k=>k.includes("outbox.v1.entry.")),storageAvailable);
+    assert.match(p.doc.querySelector(".appamada-modal").textContent,storageAvailable?/保存済み（送信待ち）/:/保存権限/);
+  }
+});
+
+test("an identical click in a reopened dialog cannot schedule another POST during verification", async t => {
+  const reads = [];
+  const p = await linkedPage(t, {
+    loadChart: ({ html, chartResponse }) => new Promise(resolve => reads.push(() => resolve(chartResponse(html)))),
+  });
+  p.enable();
+  for (let n=0;n<2;n++) {
+    p.rightClick(p.primary);
+    p.select("change");
+    p.doc.querySelector('[data-level="12+"]').click();
+    p.doc.querySelector(".appamada-submit").click();
+    if (n===0) p.doc.querySelector(".appamada-close").click();
+  }
+  assert.match(p.doc.querySelector(".appamada-modal").textContent,/同じ申請を処理中/);
+  for (const complete of reads) {
+    complete();
+    await p.tick();
+  }
+  assert.equal(p.posts.length,1);
+  assert.equal([...p.storage.keys()].filter(k=>k.includes("outbox.v1.entry.")).length,1);
 });
 
 test("offline transition preserves explicit edits but cannot save an untouched provisional level", async t => {
@@ -403,7 +532,7 @@ test("cancelled, stale and unverified link reads cannot activate or change the s
   await p.tick();
   assert.match(p.doc.querySelector(".appamada-modal").textContent, /一致しない|一致しません/);
   assert.ok(p.doc.querySelector(".appamada-modal a[target=_blank]"));
-  assert.equal(p.doc.querySelector(".appamada-submit"), null);
+  assert.equal(p.doc.querySelector(".appamada-submit").disabled, true);
   assert.deepEqual([p.gets, p.posts], [[linkedMd5, p.originalMd5], []]);
 });
 
@@ -451,7 +580,7 @@ function configuredApiUrl(source) {
 function assertReleaseMetadata(source, apiUrl) {
   assert.equal(source.startsWith("// ==UserScript=="), true);
   assert.match(source, /^\/\/ @name\s+不放逸 BMSIR申請$/m);
-  assert.equal(source.match(/^\/\/ @version\s+(.+)$/m)?.[1], "0.4.17");
+  assert.equal(source.match(/^\/\/ @version\s+(.+)$/m)?.[1], "0.4.18");
   assert.doesNotMatch(source, /採用されると管理者の○反映時にkkj/);
   assert.match(source, /^\/\/ @run-at\s+document-idle$/m);
   assert.match(source, /^\/\/ @noframes$/m);
@@ -787,7 +916,7 @@ test("local candidate saves offline in GM storage and resends after page reopen 
     await until(() => first.window.document.querySelector(".appamada-submit").textContent.includes("保存済み"));
     assert.equal(posted.length, 0);
     const saved = [...values.entries()].find(([key]) => key.includes("entry."))[1];
-    assert.equal(saved.payload.client_version, "0.4.17");
+    assert.equal(saved.payload.client_version, "0.4.18");
     assert.equal(saved.payload.bmsir_user_name, "FixtureUser");
     assert.equal(saved.payload.bmsir_player_id, "123456");
     first.window.dispatchEvent(new first.window.Event("pagehide"));

@@ -496,6 +496,53 @@ test("storage save failure shows an error, keeps form retryable and never sends"
   state.dom.window.close();
 });
 
+test("individual song pages also allow sending before lookup for all three proposals", async t => {
+  for (const action of ["change","new","delete"]) {
+    let complete;
+    const posted = [];
+    const state = setup({ withOutbox: true,
+      lookup: () => new Promise(resolve => { complete = resolve; }),
+      submit: async payload => {
+        posted.push(payload);
+        return { ok:true,request_id:payload.request_id,deduplicated:false };
+      },
+    });
+    t.after(()=>state.dom.window.close());
+    await openWorkflow(state,action);
+    if(action!=="delete")state.document.querySelector('[data-level="13-"]').click();
+    const button = state.document.querySelector(".appamada-submit");
+    button.click();
+    await flush();
+    assert.equal(posted.length,1);
+    assert.equal(posted[0].application_type,action);
+    assert.equal(button.textContent,"送信済み");
+    complete({ok:true,exists:false});
+    await flush();
+    assert.equal(button.textContent,"送信済み");
+  }
+});
+
+test("a late lookup timeout cannot turn a server refusal into an offline retry", async () => {
+  let fail;
+  const state=setup({withOutbox:true,
+    lookup:()=>new Promise((_,reject)=>{fail=reject;}),
+    submit:async()=>({ok:false,error:{code:"CHART_NOT_FOUND"}}),
+  });
+  await openWorkflow(state,"delete");
+  const button=state.document.querySelector(".appamada-submit");
+  button.click();
+  await flush();
+  assert.equal(button.textContent,"受付不可");
+  fail(new ApiClientError("API_TIMEOUT","fixture"));
+  await flush();
+  assert.equal(button.disabled,true);
+  assert.equal(button.textContent,"受付不可");
+  button.click();
+  await flush();
+  assert.deepEqual((await state.outbox.list()).map(e=>e.status),["rejected"]);
+  state.dom.window.close();
+});
+
 test("closed lookup modal is not reopened by a late response", async () => {
   let finish;
   const state = setup({ lookup: () => new Promise((resolve) => { finish = resolve; }) });
